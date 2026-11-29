@@ -17,6 +17,7 @@
  *   5. 返回退出码，由 cli.ts 负责 dispose 和退出进程。
  */
 import type { CodingAgentSession } from "../../runtime/coding-agent-session.ts";
+import type { AssistantMessage } from "@mini-pi/ai";
 
 export interface PrintModeOptions {
     /** 依次发送的消息（命令行的位置参数）。 */
@@ -27,9 +28,38 @@ export interface PrintModeOptions {
 
 /** 返回进程退出码：0 成功，非 0 失败。 */
 export async function runPrintMode(session: CodingAgentSession, options: PrintModeOptions): Promise<number> {
-    void session;
-    void options;
     // TODO: 按文件头的步骤实现
-    process.stderr.write("print 模式还没有实现（见 host/modes/print.ts 的 TODO）\n");
-    return 1;
+    let last:AssistantMessage | undefined;          // 回调和外层函数都要能访问它：放在哪里？类型写什么？
+    const unsubscribe = session.subscribe((event) => {
+        if(event.type === "message_end" && event.message.role === "assistant"
+        ) {
+            last = event.message
+        }
+        // 只在 message_end 并且 role 是 assistant 时，记下 event.message
+    });
+    if(!(options.messages.length > 0)) throw new Error("print has no messages")
+    try {
+        for(const message of options.messages) {
+            await session.prompt(message)
+        }
+    } finally {
+        unsubscribe()
+    }
+    if(options.format === "text") {
+        // 根据 last 的情况：写 stdout，或者写 stderr，返回 0 或 1
+        if(last){
+            if (last.stopReason && (last.stopReason === "aborted" || last.stopReason === "error")) {
+                process.stderr.write(`ERROR: ${last.errorMessage ?? "aborted or error"} stoped as ${last.stopReason}`)
+                return 1
+            }
+            process.stdout.write(last.content)
+        } else {
+            process.stderr.write("has not response error")
+            return 1
+        }
+    } else {
+        process.stderr.write("json 模式还没有实现\n")
+    }
+
+    return 0;
 }
