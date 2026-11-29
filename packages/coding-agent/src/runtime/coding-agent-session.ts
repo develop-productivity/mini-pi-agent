@@ -25,6 +25,13 @@ export interface CodingAgentSessionOptions {
     abortSignal?: AbortSignal;
 }
 
+
+export interface CodingAgentSessionState {
+    model: string;
+    sessionPath: string;
+    isRunning: boolean;
+}
+
 export class CodingAgentSession {
     private readonly agent: Agent;
     private readonly sessionStorage: SessionStorage;
@@ -87,8 +94,15 @@ export class CodingAgentSession {
             this.listenerUnsubs.delete(unsubscribe);
         }
     }
-    async setModel(model:string): Promise<void> {
+    setModel(model:string): void {
         this.agent.setModel(model);
+    }
+    getState(): CodingAgentSessionState {
+        return {
+            model:this.agent.state.model,
+            sessionPath: this.sessionStorage.getMetadata().path,
+            isRunning: this.agent.state.isRunning
+        }
     }
     async dispose(): Promise<void> {
         if (this.disposed) return;

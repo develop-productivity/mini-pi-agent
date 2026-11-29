@@ -7,12 +7,10 @@
  *
  * 和 interactive 的区别只在“输入从哪来、输出到哪去”：session 是同一个，renderer 换成了 JSONL 输出。
  *
- * 已实现：读写框架、事件转发、prompt（异步命令的示例）、steer（同步命令的示例）。
- * TODO（用户实现）：follow_up、abort、clear_queue、get_state、set_model，见 handleCommand 里的提示。
+ * 命令：prompt 是异步命令（先回应、再在后台运行）；其余都是同步命令（调用后立刻回应）。
  */
 import { stdin, stdout } from "node:process";
 import type { CodingAgentSession } from "../../../runtime/coding-agent-session.ts";
-import type { HostOptions } from "../../types.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcCommandType, RpcOutput, RpcResponse } from "./types.ts";
 
@@ -38,9 +36,7 @@ function parseCommand(line: string): RpcCommand {
     return value as RpcCommand;
 }
 
-export function runRpcMode(session: CodingAgentSession, options: HostOptions): Promise<void> {
-    void options; // get_state 会用到 options.sessionPath
-
+export function runRpcMode(session: CodingAgentSession): Promise<void> {
     // Agent 事件原样转发成一行 JSON；调用方靠 type !== "response" 识别事件
     session.subscribe((event) => {
         output(event);
@@ -77,25 +73,23 @@ export function runRpcMode(session: CodingAgentSession, options: HostOptions): P
                 return;
             }
             case "follow_up":
-                // TODO：参照 steer，调用 session.followUp()
-                output(failure(id, command.type, "TODO: follow_up 还没有实现"));
+                session.followUp(command.message)
+                output({id, type: "response", command: "follow_up", success: true})
                 return;
             case "abort":
-                // TODO：调用 session.abort()。想一想：要不要像 interactive 那样先 clearQueue？
-                output(failure(id, command.type, "TODO: abort 还没有实现"));
+                // 不清队列：调用方要取回排队消息，先发 clear_queue 再发 abort
+                session.abort()
+                output({id, type:"response", command:"abort", success:true})
                 return;
             case "clear_queue":
-                // TODO：调用 session.clearQueue()，把结果放进 data 返回
-                output(failure(id, command.type, "TODO: clear_queue 还没有实现"));
+                output({id, type: "response", command:"clear_queue", success:true,  data: session.clearQueue()})
                 return;
             case "get_state":
-                // TODO：需要 Session 提供只读状态（model、isRunning）。
-                //       CodingAgentSession 现在没有这样的方法，要先在 runtime 里加一个 getState()。
-                output(failure(id, command.type, "TODO: get_state 还没有实现"));
+                output({id, type:"response", command:"get_state", success: true, data:session.getState()})
                 return;
             case "set_model":
-                // TODO：调用 session.setModel()。想一想：运行中改模型要不要拒绝？
-                output(failure(id, command.type, "TODO: set_model 还没有实现"));
+                session.setModel(command.model)
+                output({id, type:"response", command:"set_model", success:true})
                 return;
             default: {
                 // 编译期穷尽检查：RpcCommand 新增了类型却忘了处理，这里会报类型错误

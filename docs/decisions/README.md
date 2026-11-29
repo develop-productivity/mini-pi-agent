@@ -24,3 +24,4 @@
 | 11-19 | [参考 pi 提供 coding-agent SDK 入口](2026-11-19-coding-agent-sdk.md) | 生效 |
 | 11-24 | [失败的 assistant 消息：去掉 toolCalls，保留文字](2026-11-24-failed-assistant-messages.md) | 生效 |
 | 11-25 | [写作流程：用户先写一版，AI 检查和提示](2026-11-25-write-first-workflow.md) | 生效 |
+| 11-29 | [rpc 的 abort 不清空队列](2026-11-29-rpc-abort-keeps-queue.md) | 生效 |

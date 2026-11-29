@@ -42,7 +42,7 @@ async function main(): Promise<number> {
             case "print":
                 return await runPrintMode(session, { messages: args.messages ?? [], format: "text" });
             case "rpc":
-                await runRpcMode(session, options);
+                await runRpcMode(session);
                 return 0;
         }
     } finally {
