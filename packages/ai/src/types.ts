@@ -19,6 +19,13 @@ export interface ToolCall {
  * 失败也编码成一条 assistant 消息，而不是抛异常（参考 pi）。
  */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "error" | "aborted";
+export interface Usage {
+    inputTokens: number;
+    outputTokens: number;
+    // totalTokens: number;
+    // cacheRead?: number;
+	// cacheWrite?: number;
+}
 
 export interface AssistantMessage {
     role: "assistant";
@@ -28,6 +35,7 @@ export interface AssistantMessage {
     stopReason?: StopReason;
     /** stopReason 为 "error" / "aborted" 时的说明。 */
     errorMessage?: string;
+    usage?: Usage
 }
 
 export type Message =
@@ -44,7 +52,7 @@ export interface CompletionRequest {
 }
 export interface CompletionResponse {
     message: AssistantMessage;
-    usage?: { inputTokens: number, outputTokens: number }
+    usage?: Usage
     stopReason?: StopReason;
 }
 

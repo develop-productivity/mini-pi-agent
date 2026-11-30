@@ -132,25 +132,25 @@ function mapToolCall(toolCall: OpenAiToolCall): ToolCall {
 function fromOpenAiResponse(response: OpenAiResponse): CompletionResponse {
     const choice = response.choices[0];
     if (!choice) throw new Error("OpenAI response has no choices");
+    const content = choice.message.content ?? ""
+    const usage = response.usage ?
+            {
+                inputTokens: response.usage.prompt_tokens,
+                outputTokens: response.usage.completion_tokens,
+            } : undefined
 
     return {
         message: {
             role: "assistant",
-            content: choice.message.content ?? "",
+            content: content,
             ...(choice.message.tool_calls?.length
                 ? { toolCalls: choice.message.tool_calls.map(mapToolCall) }
                 : {}),
             stopReason: mapStopReason(choice.finish_reason),
+            ...(usage ? { usage } : {}) 
         },
         stopReason: mapStopReason(choice.finish_reason),
-        ...(response.usage
-            ? {
-                  usage: {
-                      inputTokens: response.usage.prompt_tokens,
-                      outputTokens: response.usage.completion_tokens,
-                  },
-              }
-            : {}),
+        ...(usage ? { usage } : {})
     };
 }
 
@@ -284,9 +284,9 @@ export function createOpenAiApi(config: OpenAiConfig): Api {
             // yield done
             yield {
                 type: "done",
-                message: { role: "assistant", content: accumulatedText, ...(toolCalls.length ? { toolCalls } : {}), stopReason },
+                message: { role: "assistant", content: accumulatedText, ...(toolCalls.length ? { toolCalls } : {}), stopReason , ...(usage ? { usage } : {})},
                 stopReason: stopReason,
-                usage
+                ...(usage ? { usage } : {})
             }
         }
     };

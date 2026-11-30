@@ -189,13 +189,14 @@ export function createMockApi(options: MockOptions = {}): Api {
     const text = step.text ?? "";
 
     const stopReason = stopReasonFor(step, toolCalls);
-    return {
-      message: { role: "assistant", content: text, ...(toolCalls ? { toolCalls } : {}), stopReason },
-      stopReason,
-      usage: {
+    const usage =  {
         inputTokens: estimateTokens(req.messages.map((m) => m.content ?? "").join("")),
         outputTokens: estimateTokens(text),
-      },
+      }
+    return {
+      message: { role: "assistant", content: text, ...(toolCalls ? { toolCalls } : {}), stopReason, usage },
+      stopReason,
+      usage:usage
     };
   }
   return {
