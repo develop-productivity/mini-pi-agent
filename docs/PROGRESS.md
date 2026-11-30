@@ -29,7 +29,7 @@
 3. ~~新建 CLI 宿主~~ 最小 CLI 已完成：`packages/coding-agent/src/host/`（bootstrap / renderer / cli），`PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts [--session <path>] [--session-dir <dir>]` 跑通一整轮（session 目录也可用 `MINI_PI_SESSION_DIR`，默认 `<cwd>/.sessions/`）；根目录 `cli` 脚本由用户补回；Ctrl+C 中止还没验证（需要在真实终端里手动试）。
 4. ~~将 session 接入 Agent，验证 JSONL 恢复和 context 构建。~~ 已完成，见 `test/session-smoke.ts`。
 5. ~~Host 运行模式~~ 已完成（[设计](designs/2026-11-22-host-modes.md)）：interactive、print（text 输出，失败时非 0 退出码）、rpc（prompt / steer / follow_up / abort / clear_queue / get_state / set_model）都已可用；print 的 json 输出未做。
-6. Host 端流式渲染（loop 已发出 `message_update`），以及上下文压缩。
+6. ~~Host 端流式渲染~~ 已完成（renderer 接 `message_update.delta`）。上下文压缩按[设计](designs/2026-11-30-context-compaction.md)分 6 步实现：第 1 步（usage 放到 `AssistantMessage` 上）已完成，下一步是压缩的纯函数。
 7. 实现 hooks、权限弹窗和 MCP/Skill 工具注册。
 8. 完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。
 
