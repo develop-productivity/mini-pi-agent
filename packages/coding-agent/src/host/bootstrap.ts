@@ -19,6 +19,19 @@ const DEFAULT_MODELS: Record<string, string> = {
 /** 环境变量：session 文件存放目录（对应 pi 的 PI_CODING_AGENT_SESSION_DIR），被 --session-dir 覆盖。 */
 export const ENV_SESSION_DIR = "MINI_PI_SESSION_DIR";
 
+/** 环境变量：模型的上下文窗口（token），决定什么时候自动压缩；没设时用 SDK 的默认值（128000）。 */
+export const ENV_CONTEXT_WINDOW = "MINI_PI_CONTEXT_WINDOW";
+
+/** 解析上下文窗口：没设返回 undefined；设了就必须是正整数，写错直接报错，不悄悄用默认值。 */
+function parseContextWindow(raw: string | undefined): number | undefined {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value <= 0) {
+        throw new Error(`${ENV_CONTEXT_WINDOW} 必须是正整数（token 数），收到：${raw}`);
+    }
+    return value;
+}
+
 /**
  * 把命令行参数和环境变量解析成一份 HostOptions（对应 pi 的 main.ts 里解析参数、模型的部分）。
  * provider 配置在这里解析一次，之后显示和连接都用 options.api。
@@ -38,7 +51,8 @@ export function resolveHostOptions(
     const sessionDir = resolve(cwd, args.sessionDir ?? (env[ENV_SESSION_DIR] || ".sessions"));
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const sessionPath = args.session ? resolve(cwd, args.session) : join(sessionDir, `${stamp}.jsonl`);
-    return { cwd, api, model, sessionPath };
+    const contextWindow = parseContextWindow(env[ENV_CONTEXT_WINDOW]);
+    return { cwd, api, model, sessionPath, ...(contextWindow !== undefined ? { contextWindow } : {}) };
 }
 
 export async function createHostSession(options: HostOptions): Promise<CodingAgentSession> {
@@ -48,6 +62,8 @@ export async function createHostSession(options: HostOptions): Promise<CodingAge
         api: options.api,
         cwd: options.cwd,
         sessionPath: options.sessionPath,
+        // 只在设置了时传，没设的字段由 SDK 用默认值
+        ...(options.contextWindow !== undefined ? { compaction: { contextWindow: options.contextWindow } } : {}),
         onListenerError: (error, event) => {
             process.stderr.write(`[listener error on ${event.type}] ${String(error)}\n`);
         },

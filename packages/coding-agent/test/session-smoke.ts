@@ -10,6 +10,7 @@ import { createMockApi, type CompletionRequest, type Message, type StreamEvent }
 import type { StreamFn } from "@mini-pi/agent";
 import { createBuiltinTools, createSession, type AgentSessionEvent } from "../src/index.ts";
 import { createCodingAgentSession } from "../src/runtime/coding-agent-session.ts";
+import type { CompactionSettings } from "../src/compaction/index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mini-pi-session-"));
 // 父目录还不存在：由 SessionStorage 创建
@@ -62,8 +63,8 @@ try {
     }
 
     // ---------------- compact() ----------------
-    // createSession 还不接收压缩设置（第 5 步再加），这里直接用包内的 createCodingAgentSession，
-    // 把 keepRecentTokens 设得很小，几轮短对话就能切出可压缩的部分。
+    // 直接用包内的 createCodingAgentSession，绕过 SDK 对设置的补全和检查，
+    // 把 keepRecentTokens 设得很小（阈值测试里 reserveTokens 设成 0），几轮短对话就能切出可压缩的部分。
 
     /** 压缩请求（不带 tools）交给 summaryStream；其他请求走 mock，并记下每个请求。 */
     function compactionStreamFn(
@@ -78,14 +79,13 @@ try {
         };
     }
 
-    async function openCompactingSession(path: string, streamFn: StreamFn) {
+    // 窗口很大：不会触发阈值压缩，只测手动压缩
+    const MANUAL_ONLY: CompactionSettings = { contextWindow: 128000, reserveTokens: 16384, keepRecentTokens: 5 };
+
+    async function openCompactingSession(path: string, streamFn: StreamFn, compactionSettings = MANUAL_ONLY) {
         const session = await createCodingAgentSession(
             { streamFn, tools: createBuiltinTools({ cwd: dir }), initialState: { model: "mock" } },
-            {
-                sessionPath: path,
-                cwd: dir,
-                compactionSettings: { contextWindow: 128000, reserveTokens: 16384, keepRecentTokens: 5 },
-            },
+            { sessionPath: path, cwd: dir, compactionSettings },
         );
         const events: AgentSessionEvent[] = [];
         session.subscribe((event) => {
@@ -276,6 +276,116 @@ try {
         await assert.rejects(compacting, /中止/);
         await new Promise((resolve) => setTimeout(resolve, 80)); // 摘要流原本 50ms 后才返回
         assert.ok(!readEntries(path).some((e) => e.type === "compaction"), "dispose 之后不应再写入压缩");
+    }
+    {
+        // 阈值触发：每轮结束后超过 contextWindow - reserveTokens 就自动压缩（reason: threshold）
+        // 窗口设成 1：每轮都超阈值；第一轮只有一轮可切，跳过；之后每轮都真正压缩
+        const path = join(dir, "threshold.jsonl");
+        const tiny: CompactionSettings = { contextWindow: 1, reserveTokens: 0, keepRecentTokens: 5 };
+        const requests: CompletionRequest[] = [];
+        const { session, events } = await openCompactingSession(path, compactionStreamFn(requests), tiny);
+
+        await session.prompt("turn one");
+        assert.deepEqual(events.map((e) => e.type), ["compaction_start", "compaction_end"]);
+        const skipped = events[1];
+        assert.ok(skipped?.type === "compaction_end" && skipped.reason === "threshold" && skipped.skipped);
+
+        await session.prompt("turn two");
+        const compacted = events.at(-1);
+        assert.ok(compacted?.type === "compaction_end" && compacted.reason === "threshold");
+        assert.ok(compacted.result, "第二轮之后应自动压缩成功");
+        assert.equal(readEntries(path).filter((e) => e.type === "compaction").length, 1);
+        // 下一轮发给模型的历史第一条就是摘要
+        await session.prompt("turn three");
+        const lastAgentRequest = requests.filter((r) => r.tools?.length).at(-1);
+        assert.match(lastAgentRequest?.messages[0]?.content ?? "", /<summary>/);
+        await session.dispose();
+    }
+    {
+        // 阈值压缩失败不影响这次 prompt：prompt 正常返回，事件里带 errorMessage，不写 entry
+        const path = join(dir, "threshold-fail.jsonl");
+        const failing = async function* (): AsyncIterable<StreamEvent> {
+            yield {
+                type: "error",
+                stopReason: "error",
+                message: { role: "assistant", content: "", stopReason: "error", errorMessage: "provider down" },
+            };
+        };
+        const tiny: CompactionSettings = { contextWindow: 1, reserveTokens: 0, keepRecentTokens: 5 };
+        const { session, events } = await openCompactingSession(path, compactionStreamFn([], failing), tiny);
+        await session.prompt("turn one");
+        await session.prompt("turn two"); // 不应抛错
+        const end = events.at(-1);
+        assert.ok(end?.type === "compaction_end" && end.reason === "threshold");
+        assert.match(end.errorMessage ?? "", /provider down/);
+        assert.ok(!readEntries(path).some((e) => e.type === "compaction"));
+        await session.dispose();
+    }
+    {
+        // 被中止的一轮不触发阈值压缩
+        const path = join(dir, "threshold-abort.jsonl");
+        const api = createMockApi({ script: [], delayMs: 20 });
+        const streamFn: StreamFn = (request) => api.stream(request);
+        const tiny: CompactionSettings = { contextWindow: 1, reserveTokens: 0, keepRecentTokens: 5 };
+        const { session, events } = await openCompactingSession(path, streamFn, tiny);
+        await session.prompt("turn one"); // 正常一轮：触发了一次（跳过）
+        const before = events.length;
+        const prompting = session.prompt("turn two");
+        setTimeout(() => session.abort(), 5);
+        await prompting;
+        assert.equal(events.length, before, "中止的一轮之后不应开始压缩");
+        await session.dispose();
+    }
+    {
+        // 工具执行中被中止的一轮也不触发：这时 assistant 消息的 stopReason 是 tool_use，中止只体现在 tool 结果里
+        const path = join(dir, "threshold-abort-tool.jsonl");
+        const api = createMockApi({
+            script: [
+                { text: "first" },
+                { text: "running a slow command", toolCalls: [{ name: "bash", arguments: { command: "sleep 3" } }] },
+            ],
+        });
+        const tiny: CompactionSettings = { contextWindow: 1, reserveTokens: 0, keepRecentTokens: 1 };
+        const { session, events } = await openCompactingSession(path, (request) => api.stream(request), tiny);
+        await session.prompt("turn one");
+        const before = events.length;
+        const prompting = session.prompt("turn two");
+        setTimeout(() => session.abort(), 300); // 这时 bash 正在 sleep
+        await prompting;
+        const lastAssistant = readEntries(path)
+            .flatMap((e) => (e.type === "message" ? [e.message as Message] : []))
+            .findLast((m) => m.role === "assistant");
+        assert.equal(lastAssistant?.stopReason, "tool_use", "前提：工具执行中中止时，assistant 消息上看不出中止");
+        assert.equal(events.length, before, "工具执行中中止的一轮之后不应开始压缩");
+
+        // 下一轮正常结束，阈值压缩照常工作（标志每轮重置）
+        await session.prompt("turn three");
+        assert.ok(events.length > before, "没被中止的一轮之后应照常检查阈值");
+        await session.dispose();
+    }
+    {
+        // provider 出错的一轮不触发：再请求同一个出错的 provider 生成摘要多半也失败
+        const path = join(dir, "threshold-error.jsonl");
+        const api = createMockApi({ script: [] });
+        let failNext = false;
+        const streamFn: StreamFn = (request) => {
+            if (!failNext) return api.stream(request);
+            return (async function* (): AsyncIterable<StreamEvent> {
+                yield {
+                    type: "error",
+                    stopReason: "error",
+                    message: { role: "assistant", content: "", stopReason: "error", errorMessage: "network down" },
+                };
+            })();
+        };
+        const tiny: CompactionSettings = { contextWindow: 1, reserveTokens: 0, keepRecentTokens: 1 };
+        const { session, events } = await openCompactingSession(path, streamFn, tiny);
+        await session.prompt("turn one");
+        const before = events.length;
+        failNext = true;
+        await session.prompt("turn two");
+        assert.equal(events.length, before, "provider 出错的一轮之后不应开始压缩");
+        await session.dispose();
     }
 } finally {
     rmSync(dir, { recursive: true, force: true });

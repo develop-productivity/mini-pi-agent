@@ -29,7 +29,8 @@ import {
     type CompactionResult,
     type CompactionSettings, 
     DEFAULT_COMPACTION_SETTINGS,
-    estimateContextTokens
+    estimateContextTokens,
+    shouldCompact
 } from "../compaction/index.ts"
 import { createPersistenceHandler } from "./session-event.ts"
 
@@ -65,6 +66,8 @@ export class CodingAgentSession {
     private compactionController?: AbortController;
     /** 正在进行的压缩结束时 resolve；dispose() 中止压缩后等它，保证返回时不再有写入。 */
     private compactionFinished?: Promise<void>;
+    /** 这一轮 prompt 是否被 abort() 过；阈值压缩靠它跳过被中止的一轮（工具执行中中止时消息上看不出来）。 */
+    private promptAborted = false;
 
     constructor(
         agent: Agent,
@@ -91,12 +94,32 @@ export class CodingAgentSession {
         if (this.compactionController) {
             throw new Error("Session is compacting; prompt() can only be called after compaction finishes.")
         }
+        this.promptAborted = false;
         this.activePrompt = this.agent.prompt(text);
         try {
             await this.activePrompt
         } finally {
             this.activePrompt = undefined
         }
+        await this.compactIfNeeded();
+    }
+
+    /**
+     * 阈值触发：一轮结束后，上下文超过 contextWindow - reserveTokens 就压缩。
+     * 不压缩的情况：
+     * - 这一轮被 abort() 过（用户想停下来）。不能只看最后一条 assistant 消息：在工具执行中中止时，
+     *   它的 stopReason 是 tool_use，中止只体现在 tool 结果里；
+     * - 最后一条 assistant 消息是 provider 出错（再请求同一个出错的 provider 生成摘要多半也失败）；
+     * - 已 dispose。
+     * 阈值压缩失败只发 compaction_end { errorMessage }，不影响这次 prompt 的结果（compact 内部吞掉）。
+     */
+    private async compactIfNeeded(): Promise<void> {
+        if (this.disposed || this.promptAborted) return;
+        const messages = this.agent.state.messages;
+        const lastAssistant = messages.findLast((message) => message.role === "assistant");
+        if (lastAssistant?.stopReason === "aborted" || lastAssistant?.stopReason === "error") return;
+        if (!shouldCompact(estimateContextTokens(messages), this.compactionSettings)) return;
+        await this.compact("threshold");
     }
     steer(text: string): void {
         this.agent.steer(text);
@@ -109,6 +132,7 @@ export class CodingAgentSession {
      * 让压缩完整结束，不留下写了一半的状态。
      */
     abort() : void {
+        if (this.activePrompt) this.promptAborted = true;
         this.compactionController?.abort();   // 没在压缩时是 undefined，?. 直接跳过
         this.agent.abort()
     }

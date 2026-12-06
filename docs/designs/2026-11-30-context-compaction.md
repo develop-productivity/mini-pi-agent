@@ -1,6 +1,6 @@
 # 上下文压缩
 
-2026-11-30 · AI 起草，用户拍板 · 已确认，代码由用户实现；第 1–4 步已完成
+2026-11-30 · AI 起草，用户拍板 · 已确认，代码由用户实现；第 1–5 步已完成
 
 ## 要解决什么
 
@@ -27,6 +27,8 @@ Agent 每一轮都把完整历史发给模型。工具结果（读文件、bash 
 | 6 | 事件 | 发 `compaction_start` / `compaction_end` |
 | 7 | 监听器类型 | 沿用 `runtime/types.ts` 的 `AgentSessionEvent`（`AgentEvent` + 压缩事件）和 `SessionEventListener`；session 向 Agent 只订阅一次并转发；还不会发出的事件不进公开类型（见[决定](../decisions/2026-12-06-session-event-forwarding.md)） |
 | 8 | dispose 时正在压缩 | 和 prompt 一样：先中止压缩，再等它结束 |
+| 9 | 小窗口时的默认值 | 没指定的 `reserveTokens`、`keepRecentTokens` 取 min(默认值, 窗口 × 25%)；显式给的值不缩放（第 5 步审查第 2 条） |
+| 10 | 阈值压缩期间的 rpc 行为 | 留给第 6 步和 `compact` 命令一起设计（第 5 步审查第 3 条） |
 
 ## 方案
 
@@ -112,7 +114,7 @@ compact(reason: "manual" | "threshold" = "manual"): Promise<CompactionResult | u
 6. `buildContext(entries)` 重建历史，`agent.replaceMessages(...)`。
 7. 发 `compaction_end { reason, result }`。
 
-**阈值触发**：`session.prompt()` 里 `agent.prompt()` 结束后，取最后一条 assistant 消息。不是 `aborted`，并且 `shouldCompact(estimateContextTokens(agent.state.messages))` 成立时，调用 `compact("threshold")`。阈值压缩失败不影响这次 prompt 的结果。
+**阈值触发**：`session.prompt()` 里 `agent.prompt()` 结束后，`shouldCompact(estimateContextTokens(agent.state.messages))` 成立时调用 `compact("threshold")`。以下情况不压缩：这一轮调用过 `abort()`（由 session 记录；工具执行中中止时 assistant 消息的 stopReason 是 `tool_use`，只看消息判断不出来）；最后一条 assistant 消息是 `error`（再请求出错的 provider 多半也失败）；已 dispose。阈值压缩失败不影响这次 prompt 的结果。
 
 **中止**：压缩有自己的 `AbortController`，`session.abort()` 同时中止它；`dispose()` 也先中止压缩、再等它结束。压缩只在生成摘要时能被打断，摘要生成后的写入不打断。压缩中调用 `prompt()` 会抛错。
 
@@ -136,8 +138,8 @@ export type AgentSessionEvent =
 
 ### 7. Host
 
-- 设置：`bootstrap` 读 `MINI_PI_CONTEXT_WINDOW`，作为 `createSession({ compaction })` 的参数传进去；SDK 本身不读环境变量（同 SDK 的决定）。
-- interactive：输入 `/compact` 时调用 `session.compact()`；renderer 显示“压缩中…”和“已压缩：before → after tokens”。
+- 设置：`bootstrap` 读 `MINI_PI_CONTEXT_WINDOW`（必须是正整数，写错直接报错），作为 `createSession({ compaction })` 的参数传进去；`compaction` 是 `Partial<CompactionSettings>`，没给的字段用默认值；SDK 本身不读环境变量（同 SDK 的决定）。
+- interactive：输入 `/compact` 时调用 `session.compact()`；renderer 显示“压缩中…”和“已压缩：before → after tokens”。阈值压缩每轮都可能检查一次，大多会跳过，所以只显示成功和失败，开始和跳过不打印。阈值压缩发生在 `session.prompt()` 里，interactive 靠压缩事件知道正在压缩，压缩中的输入不当 steer。
 - rpc：新增 `{ type: "compact" }` 命令，响应 `data` 是 `CompactionResult`；压缩事件和其他事件一样原样转发。
 - print：不改，阈值压缩照常生效。
 
@@ -162,7 +164,7 @@ export type AgentSessionEvent =
 ## 风险与回滚
 
 - **数据格式向后兼容**：`AssistantMessage.usage` 是可选字段；`CompactionEntry` 是新增的 entry 类型，旧 session 文件里没有，按原来的方式恢复。回滚就是还原提交。已经写入了 compaction entry 的 session 文件，在回滚后的代码里会被忽略（`buildContext` 只读 message entry），历史原文都还在，不会丢数据。
-- **反复压缩**：保留段本身就超过阈值时，每次 prompt 后都会触发压缩。`prepareCompaction` 在没有可压缩的内容时返回 `undefined`，只会多一次空检查，不会多调用模型。
+- **反复压缩**：保留段本身就超过阈值时，每次 prompt 后都会真正压缩一次（多一次模型调用）。默认值下保留段约 20000，窗口小于约 36000 就会出现，所以没指定的 `reserveTokens`、`keepRecentTokens` 按窗口的 25% 封顶（决定 9），保留段远低于阈值（窗口的 75%）。仍可能出现的情况：单独一轮就超过阈值（切点只落在 user 消息上，一轮不拆开），或者调用方显式给了过大的 `keepRecentTokens`。
 - **陈旧 usage**：见第 6 节，在 `buildContext` 里去掉保留段的 usage。
 - **摘要质量**：摘要会丢细节，这是压缩本身的代价；保留最近 `keepRecentTokens` 的原文来缓解。
 

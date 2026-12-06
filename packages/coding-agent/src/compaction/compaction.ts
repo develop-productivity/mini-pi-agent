@@ -240,6 +240,38 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
     keepRecentTokens: 20000,
 };
 
+/** 窗口较小时，没指定的 reserveTokens / keepRecentTokens 最多各占窗口的这个比例。 */
+const DEFAULT_SHARE_OF_WINDOW = 0.25;
+
+/**
+ * 把调用方给的部分设置补全成完整设置，并检查取值。
+ *
+ * - 值为 undefined 的键当作没给（不会盖掉默认值）。
+ * - 没给的 reserveTokens / keepRecentTokens 取 min(默认值, 窗口 × 25%)：窗口小时按比例缩小。
+ *   否则保留的原文（默认 20000）本身就超过阈值（窗口 - 16384），每轮都会真正调用模型压缩一次。
+ *   默认窗口 128000 时，25% 是 32000，两个默认值都不变。
+ * - 显式给出的值原样使用，不缩放。
+ * - 取值不合法（不是正整数、reserveTokens 不小于窗口）直接抛错。
+ */
+export function resolveCompactionSettings(partial: Partial<CompactionSettings> = {}): CompactionSettings {
+    const contextWindow = partial.contextWindow ?? DEFAULT_COMPACTION_SETTINGS.contextWindow;
+    const share = Math.floor(contextWindow * DEFAULT_SHARE_OF_WINDOW);
+    const settings: CompactionSettings = {
+        contextWindow,
+        reserveTokens: partial.reserveTokens ?? Math.min(DEFAULT_COMPACTION_SETTINGS.reserveTokens, share),
+        keepRecentTokens: partial.keepRecentTokens ?? Math.min(DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, share),
+    };
+    for (const [key, value] of Object.entries(settings)) {
+        if (!Number.isInteger(value) || value <= 0) {
+            throw new Error(`压缩设置 ${key} 必须是正整数，收到：${value}`);
+        }
+    }
+    if (settings.reserveTokens >= settings.contextWindow) {
+        throw new Error(`压缩设置 reserveTokens（${settings.reserveTokens}）必须小于 contextWindow（${settings.contextWindow}）`);
+    }
+    return settings;
+}
+
 /**
  * 上下文是否已经超过阈值（contextWindow − reserveTokens）。
  * 用严格大于：刚好等于阈值时还不压。

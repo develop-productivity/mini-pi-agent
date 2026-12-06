@@ -9,9 +9,11 @@ import {
     estimateTokens,
     generateSummary,
     prepareCompaction,
+    resolveCompactionSettings,
     serializeConversation,
     shouldCompact,
     TOOL_RESULT_MAX_CHARS,
+    DEFAULT_COMPACTION_SETTINGS,
     type CompactionSettings,
 } from "../src/compaction/index.ts";
 import { buildContext } from "../src/session/build.ts";
@@ -225,5 +227,23 @@ assert.match(await generateSummary({ ...base, streamFn: (request) => mock.stream
     assert.match(context[0]?.content ?? "", /<summary>\nS1\n<\/summary>/);
     assert.equal(context[1], (entries[3] as MessageEntry).message);
 }
+
+// ---- resolveCompactionSettings：补全默认值；窗口小时按比例缩小没给的值；检查取值 ----
+assert.deepEqual(resolveCompactionSettings(), DEFAULT_COMPACTION_SETTINGS, "默认窗口下默认值不变");
+assert.deepEqual(resolveCompactionSettings({ contextWindow: 4000 }), { contextWindow: 4000, reserveTokens: 1000, keepRecentTokens: 1000 });
+{
+    // 小窗口：保留的原文要低于阈值，否则每轮都会真正压缩一次
+    const small = resolveCompactionSettings({ contextWindow: 32000 });
+    assert.ok(small.keepRecentTokens < small.contextWindow - small.reserveTokens);
+}
+// 显式给的值不缩放；值为 undefined 的键当作没给
+assert.equal(resolveCompactionSettings({ contextWindow: 4000, keepRecentTokens: 3000 }).keepRecentTokens, 3000);
+assert.deepEqual(resolveCompactionSettings({ contextWindow: undefined }), DEFAULT_COMPACTION_SETTINGS);
+for (const bad of [{ contextWindow: 0 }, { contextWindow: -5 }, { contextWindow: 1.5 }, { contextWindow: Number.NaN }, { keepRecentTokens: 0 }]) {
+    assert.throws(() => resolveCompactionSettings(bad), /必须是正整数/, JSON.stringify(bad));
+}
+assert.throws(() => resolveCompactionSettings({ contextWindow: 1000, reserveTokens: 1000 }), /必须小于 contextWindow/);
+// 窗口太小，按比例算出 0：也报错，而不是变成“每轮都压缩”
+assert.throws(() => resolveCompactionSettings({ contextWindow: 3 }), /必须是正整数/);
 
 console.log("compaction smoke ok");

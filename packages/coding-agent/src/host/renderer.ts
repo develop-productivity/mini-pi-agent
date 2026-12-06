@@ -64,23 +64,27 @@ export function createRenderer(ui: AgentUI): SessionEventListener {
             case "agent_end":
                 ui.setStatus("");
                 break;
-            // CLI 的 setStatus 是空实现，所以开始和结束都要 writeLine；setStatus 给 TUI 的状态栏用
+            // CLI 的 setStatus 是空实现，要让用户看到就得 writeLine；setStatus 给 TUI 的状态栏用。
+            // 手动压缩（/compact）：开始和三种结局都显示。
+            // 阈值压缩：每轮结束都可能检查一次，大多数时候会跳过，所以只显示真正发生了什么（成功或失败）
             case "compaction_start":
                 ui.setStatus("compacting…");
-                ui.writeLine("(压缩上下文中…)");
+                if (event.reason === "manual") ui.writeLine("(压缩上下文中…)");
                 break;
-            case "compaction_end":
+            case "compaction_end": {
                 ui.setStatus(""); // 和 agent_end 一样，结束时清掉状态栏
+                const label = event.reason === "manual" ? "压缩" : "自动压缩";
                 // 三种情况互斥：失败带 errorMessage，跳过带 skipped，成功带 result
                 if (event.errorMessage) {
-                    ui.writeLine(`[压缩失败] ${event.errorMessage}`);
+                    ui.writeLine(`[${label}失败] ${event.errorMessage}`);
                 } else if (event.skipped) {
-                    ui.writeLine("(没有可压缩的内容)");
+                    if (event.reason === "manual") ui.writeLine("(没有可压缩的内容)");
                 } else if (event.result) {
                     const { tokensBefore, tokensAfter } = event.result;
-                    ui.writeLine(`(已压缩：${tokensBefore} → ${tokensAfter} tokens)`);
+                    ui.writeLine(`(已${label}：${tokensBefore} → ${tokensAfter} tokens)`);
                 }
                 break;
+            }
         }
     };
 }

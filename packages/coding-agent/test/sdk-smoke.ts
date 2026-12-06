@@ -56,6 +56,47 @@ try {
     }
 
     {
+        // compaction 只覆盖给了的字段，其余用默认值并按窗口缩小：窗口 4 → reserveTokens = keepRecentTokens = 1，
+        // 阈值 = 3 tokens，第一轮结束就会检查一次（只有一轮，跳过）
+        const { session } = await createSession({
+            model: "mock",
+            api: { provider: "mock" },
+            cwd: dir,
+            sessionPath: sessionPath("compaction"),
+            compaction: { contextWindow: 4 },
+        });
+        const ends: AgentSessionEvent[] = [];
+        session.subscribe((event) => {
+            if (event.type === "compaction_end") ends.push(event);
+        });
+        await session.prompt("hi");
+        assert.equal(ends.length, 1);
+        assert.ok(ends[0]?.type === "compaction_end" && ends[0].reason === "threshold" && ends[0].skipped);
+        await session.dispose();
+
+        // 不传 compaction：默认窗口 128000，一轮短对话不会触发
+        const { session: plain } = await createSession({
+            model: "mock",
+            api: { provider: "mock" },
+            cwd: dir,
+            sessionPath: sessionPath("no-compaction"),
+        });
+        let started = 0;
+        plain.subscribe((event) => {
+            if (event.type === "compaction_start") started++;
+        });
+        await plain.prompt("hi");
+        assert.equal(started, 0);
+        await plain.dispose();
+
+        // 取值不合法直接报错，而不是悄悄变成“永远不压缩”或“每轮都压缩”
+        await assert.rejects(
+            () => createSession({ model: "mock", api: { provider: "mock" }, cwd: dir, sessionPath: sessionPath("bad"), compaction: { contextWindow: 0 } }),
+            /必须是正整数/,
+        );
+    }
+
+    {
         // 显式传空数组 = 不要任何工具（不被默认工具替换）
         const requests: CompletionRequest[] = [];
         const api = createMockApi({ script: [{ text: "ok" }] });

@@ -10,35 +10,54 @@
  */
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
+import type { Readable, Writable } from "node:stream";
 import type { CodingAgentSession } from "../../runtime/coding-agent-session.ts";
 import { createRenderer } from "../renderer.ts";
 import type { AgentUI, HostOptions } from "../types.ts";
 
-const consoleUI: AgentUI = {
-    write: (text) => {
-        stdout.write(text);
-    },
-    writeLine: (text) => {
-        stdout.write(`${text}\n`);
-    },
-    // CLI 不画状态栏，留给 TUI
-    setStatus: () => {},
-};
+/** 输入输出流：默认是终端，测试里换成内存流。 */
+export interface InteractiveIO {
+    input: Readable;
+    output: Writable;
+}
 
-export function runInteractiveMode(session: CodingAgentSession, options: HostOptions): Promise<void> {
+function createConsoleUI(output: Writable): AgentUI {
+    return {
+        write: (text) => {
+            output.write(text);
+        },
+        writeLine: (text) => {
+            output.write(`${text}\n`);
+        },
+        // CLI 不画状态栏，留给 TUI
+        setStatus: () => {},
+    };
+}
+
+export function runInteractiveMode(
+    session: CodingAgentSession,
+    options: HostOptions,
+    io: InteractiveIO = { input: stdin, output: stdout },
+): Promise<void> {
+    const consoleUI = createConsoleUI(io.output);
     session.subscribe(createRenderer(consoleUI));
 
     consoleUI.writeLine(`mini-pi · provider=${options.api.provider} · model=${options.model}`);
     consoleUI.writeLine(`session: ${options.sessionPath}`);
     consoleUI.writeLine("输入后回车发送；运行中再输入会插话（steer）；Ctrl+C 中止，/compact 压缩上下文，/exit 退出。");
 
-    const rl = createInterface({ input: stdin, output: stdout, prompt: "> " });
+    const rl = createInterface({ input: io.input, output: io.output, prompt: "> " });
     // 当前的 prompt 或压缩；有值时说明正忙，close 时要等它结束
     let running: Promise<void> | undefined;
-    // running 是不是压缩：压缩时 Agent 没在运行，输入不能当 steer（会排到下一次 prompt 才插入）
+    // 正在压缩：压缩时 Agent 没在运行，输入不能当 steer（会排到下一次 prompt 才插入）。
+    // 阈值压缩发生在 session.prompt() 里面，宿主只能从事件知道，所以由事件维护这个标志
     let compacting = false;
     let closed = false;
     let restoreText = "";
+    session.subscribe((event) => {
+        if (event.type === "compaction_start") compacting = true;
+        if (event.type === "compaction_end") compacting = false;
+    });
 
     function showPrompt(): void {
         if (closed) return;

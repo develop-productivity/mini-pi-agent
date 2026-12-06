@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { parseHostArgs } from "../src/host/args.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "../src/host/modes/rpc/jsonl.ts";
-import { ENV_SESSION_DIR, resolveHostOptions } from "../src/host/bootstrap.ts";
+import { ENV_CONTEXT_WINDOW, ENV_SESSION_DIR, resolveHostOptions } from "../src/host/bootstrap.ts";
 import { createRenderer } from "../src/host/renderer.ts";
 
 // 参数解析
@@ -84,6 +84,26 @@ assert.throws(() => resolveHostOptions({}, { PROVIDER: "groq" }, cwd), /MODEL/);
     assert.match(lines[3] ?? "", /provider down/);
     assert.ok(!lines.some((line) => line.includes("undefined")));
     assert.equal(statuses.at(-1), "", "压缩结束后状态栏应清空");
+
+    // 阈值压缩：开始和跳过都不打印，只打印成功和失败
+    lines.length = 0;
+    await render({ type: "compaction_start", reason: "threshold" }, signal);
+    await render({ type: "compaction_end", reason: "threshold", skipped: true }, signal);
+    assert.deepEqual(lines, [], "阈值压缩跳过时不应打印");
+    await render({ type: "compaction_start", reason: "threshold" }, signal);
+    await render({ type: "compaction_end", reason: "threshold", result }, signal);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] ?? "", /自动压缩：1200 → 300/);
+    assert.equal(statuses.at(-1), "");
+}
+
+// ---- MINI_PI_CONTEXT_WINDOW：没设时不出现在 HostOptions 里；设了必须是正整数 ----
+assert.equal(resolveHostOptions({}, env, cwd).contextWindow, undefined);
+assert.ok(!("contextWindow" in resolveHostOptions({}, env, cwd)), "没设时不应带 contextWindow 键");
+assert.equal(resolveHostOptions({}, { ...env, [ENV_CONTEXT_WINDOW]: "32000" }, cwd).contextWindow, 32000);
+assert.equal(resolveHostOptions({}, { ...env, [ENV_CONTEXT_WINDOW]: "" }, cwd).contextWindow, undefined);
+for (const bad of ["abc", "0", "-1", "1.5", "32k"]) {
+    assert.throws(() => resolveHostOptions({}, { ...env, [ENV_CONTEXT_WINDOW]: bad }, cwd), /MINI_PI_CONTEXT_WINDOW/);
 }
 
 console.log("host smoke ok");
