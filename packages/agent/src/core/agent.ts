@@ -187,6 +187,13 @@ export class Agent {
         await runAgentLoop(messages, this.createContextSnapshot(), this.createLoopConfig({}), emit, signal)
     }
 
+    replaceMessages(messages: Message[]):void {
+        if(this.activeRun) {
+            // 正在运行时抛错
+            throw new Error("Agent is already processing a prompt; replaceMessages() can only be called between runs.")
+        }
+        this._state.messages = [...messages] 
+    }
     async prompt(input: string | Message | Message[]): Promise<void> {
 		if (this.activeRun) {
 			throw new Error(

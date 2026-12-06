@@ -14,15 +14,32 @@
  *  └── session 生命周期
  */
 
-import { Agent, type AgentEvent, type AgentEventListener, type AgentOptions, type AgentLifecycleHandler } from "@mini-pi/agent";
+import { 
+    Agent, 
+    type AgentOptions, 
+    type StreamFn
+ } from "@mini-pi/agent";
+import type { SessionEventListener, AgentSessionEvent, SessionListenerErrorHandler} from "./types.ts"
 import { SessionStorage } from "../session/storage.ts";
+import type { CompactionEntry } from "../session/types.ts"
 import { buildContext } from "../session/build.ts"
+import { 
+    prepareCompaction, 
+    generateSummary, 
+    type CompactionResult,
+    type CompactionSettings, 
+    DEFAULT_COMPACTION_SETTINGS,
+    estimateContextTokens
+} from "../compaction/index.ts"
 import { createPersistenceHandler } from "./session-event.ts"
+
 export interface CodingAgentSessionOptions {
     sessionStorage?: SessionStorage;
     sessionPath: string;
     cwd: string;
     abortSignal?: AbortSignal;
+    compactionSettings?: CompactionSettings
+    onListenerError?: SessionListenerErrorHandler
 }
 
 
@@ -38,15 +55,41 @@ export class CodingAgentSession {
     private activePrompt?: Promise<void>;
     private pendingWrites: Promise<void> = Promise.resolve();
     private disposed = false;
-    private readonly listenerUnsubs = new Set<() => void>();
+    private streamFn: StreamFn;
+    private compactionSettings: CompactionSettings;
+    /** 外部观察者（renderer、rpc、SDK 调用方）。AgentEvent 和 session 自己的事件都发给它们。 */
+    private readonly listeners = new Set<SessionEventListener>()
+    private readonly onListenerError: SessionListenerErrorHandler | undefined
+    /** session 向 Agent 的唯一一次订阅；dispose 时取消。 */
+    private readonly unsubscribeAgent: () => void;
+    private compactionController?: AbortController;
+    /** 正在进行的压缩结束时 resolve；dispose() 中止压缩后等它，保证返回时不再有写入。 */
+    private compactionFinished?: Promise<void>;
 
-    constructor(agent: Agent, sessionStorage : SessionStorage) {
+    constructor(
+        agent: Agent,
+        sessionStorage : SessionStorage, 
+        streamFn: StreamFn, 
+        compactionSettings: CompactionSettings,
+        onListenerError?: SessionListenerErrorHandler
+    ) {
         this.agent = agent;
 		this.sessionStorage = sessionStorage;
+        this.streamFn = streamFn;
+        this.compactionSettings = compactionSettings;
+        this.onListenerError = onListenerError
+        // 转发：Agent 只看到这一个监听器，所有 AgentEvent 经 this.emit 发给外部观察者。
+        // 返回 emit 的 Promise，AgentEventBus 会 await 它，外部监听器处理完才发下一个事件。
+        this.unsubscribeAgent = this.agent.subscribe((event, signal) => this.emit(event, signal));
     }
     async prompt(text: string): Promise<void> {
         if (this.disposed) {
             throw new Error("This session has been disposed, do not use prompt.")
+        }
+        // 压缩中不能开始新的一轮：否则新消息会写在 compaction entry 之前，replaceMessages 又因为
+        // Agent 正在运行而失败，磁盘上压缩了、内存里没压缩
+        if (this.compactionController) {
+            throw new Error("Session is compacting; prompt() can only be called after compaction finishes.")
         }
         this.activePrompt = this.agent.prompt(text);
         try {
@@ -61,8 +104,91 @@ export class CodingAgentSession {
     followUp(text: string) : void {
         this.agent.followUp(text);
     }
+    /**
+     * 中止当前的 prompt 和压缩。压缩只在生成摘要时能被打断；摘要已经生成、正在写入时不打断，
+     * 让压缩完整结束，不留下写了一半的状态。
+     */
     abort() : void {
+        this.compactionController?.abort();   // 没在压缩时是 undefined，?. 直接跳过
         this.agent.abort()
+    }
+    /**
+     * 把较早的对话压缩成摘要：写入 compaction entry，再用 buildContext 重建 Agent 的历史。
+     * 返回值：
+     * - 成功 → CompactionResult
+     * - 没有可压缩的内容 → undefined（compaction_end 带 skipped: true）
+     * - 失败 → compaction_end 带 errorMessage；手动压缩抛出原错误，阈值压缩返回 undefined
+     * 只能在两次 prompt 之间调用。
+     */
+    async compact(reason: "manual" | "threshold" = "manual"): Promise<CompactionResult | undefined> {
+        if(this.agent.state.isRunning) {
+            throw new Error("Agent is already processing a prompt; compact can only be called between runs.")
+        }
+        if (this.disposed) {
+            throw new Error("This session has been disposed, do not use compact.")
+        }
+        if(this.compactionController) { throw new Error("already compacting. Do not use compact again.")}
+        this.compactionController = new AbortController()
+        const signal = this.compactionController.signal
+        // 给 dispose() 等待用：压缩结束（不论成功、跳过还是失败）时 resolve
+        let markFinished!: () => void
+        this.compactionFinished = new Promise<void>((resolve) => { markFinished = resolve })
+        try {
+            await this.emit({ type: "compaction_start", reason: reason}, signal)
+            const prep = prepareCompaction(this.sessionStorage.getEntries(), this.compactionSettings)
+            if(!prep) {
+                await this.emit({ type: "compaction_end", reason:reason, skipped: true}, signal)
+                return undefined
+            }
+            const summary = await generateSummary({ 
+                streamFn: this.streamFn, 
+                model: this.agent.state.model, 
+                previousSummary: prep.previousSummary, 
+                messages: prep.messagesToSummarize, 
+                signal })
+            const compactEntry: CompactionEntry = {
+                type: "compaction",
+                summary: summary,
+                id: crypto.randomUUID(),
+                timestamp: Date.now().toString(),
+                firstKeptEntryId: prep.firstKeptEntryId, 
+                tokensBefore: prep.tokensBefore,
+            }
+            await this.sessionStorage.appendEntry(compactEntry)
+            const messages = buildContext(this.sessionStorage.getEntries());
+            this.agent.replaceMessages(messages)
+            const result: CompactionResult = {
+                summary: summary,
+                firstKeptEntryId: prep.firstKeptEntryId,
+                tokensBefore: prep.tokensBefore,
+                tokensAfter: estimateContextTokens(messages)}
+            await this.emit({
+                type: "compaction_end",
+                reason: reason,
+                result: result
+            }, signal)
+            return result
+        } catch(error){
+            const errorMessage = error instanceof Error ? error.message : String(error)
+            await this.emit({ type: "compaction_end", reason:reason, errorMessage: errorMessage}, signal)
+            if (reason === "manual")            
+                throw error // 手动：告诉调用方失败了
+            return undefined
+        } finally {
+            this.compactionController = undefined
+            this.compactionFinished = undefined
+            markFinished()
+        }
+    }
+
+    private async emit(event: AgentSessionEvent, signal: AbortSignal) {
+        for (const listener of this.listeners) {
+            try {
+                await listener(event, signal);
+            } catch (error) {
+                this.onListenerError?.(error, event);
+            }
+        }
     }
     /**
      * 清空排队中的 steering / follow-up，并把文本返回给调用方（参考 pi）。
@@ -76,23 +202,14 @@ export class CodingAgentSession {
         };
     }
     /**
-     * 订阅事件。目前直接透传 AgentEvent；以后有了 session 自己的事件（AgentSessionEvent），
-     * 再决定是合并成一个联合类型还是分开订阅。返回取消订阅的函数。
+     * 订阅事件：同一个监听器按发生顺序收到 AgentEvent（由 Agent 转发）和 session 自己的事件（compaction_*）。
+     * 监听器只是观察者，抛错时交给 onListenerError，不打断运行。返回取消订阅的函数。
      */
-    subscribe(listener: AgentEventListener): () => void {
-        const unsubscribe = this.agent.subscribe(listener);
-        this.listenerUnsubs.add(unsubscribe);
+    subscribe(listener: SessionEventListener): () => void {
+        this.listeners.add(listener);
         return () => {
-            unsubscribe();
-            this.listenerUnsubs.delete(unsubscribe);
+            this.listeners.delete(listener);
         };
-    }
-    // 决定 unSubscribe 是在内部还是在外部
-    unsubscribeAll():void {
-        for (const unsubscribe of this.listenerUnsubs) {
-            unsubscribe()
-            this.listenerUnsubs.delete(unsubscribe);
-        }
     }
     setModel(model:string): void {
         this.agent.setModel(model);
@@ -109,19 +226,31 @@ export class CodingAgentSession {
         this.disposed = true;
 
         this.agent.abort();
+        // 和 prompt 一样处理压缩：先中止，再等它结束。摘要已经生成、正在写入时不打断（见 abort()），
+        // 所以 dispose 返回后不会再有压缩写入 JSONL
+        this.compactionController?.abort();
         // 等待结束，不让 prompt 错误阻止资源清理
         await this.activePrompt?.catch((error) => {
             console.error("Prompt failed while disposing session:", error);
         });
+        await this.compactionFinished;
         // await this.pendingWrites; // 等待所有 appendFile 完成
-        this.unsubscribeAll();
-        this.listenerUnsubs.clear();
+        this.unsubscribeAgent();
+        this.listeners.clear();
         // 关闭 MCP client、清理工具资源等
     }
 }
 
 
-export async function createCodingAgentSession(agentOptions: AgentOptions, agentSessionOptions: CodingAgentSessionOptions): Promise<CodingAgentSession>{
+/**
+ * agentOptions 去掉了 onListenerError 和 onLifecycleEvent：这两个由 session 自己负责
+ * （监听器错误走 CodingAgentSessionOptions.onListenerError，生命周期处理是持久化），
+ * 调用方再传会直接编译报错，而不是被悄悄忽略。
+ */
+export async function createCodingAgentSession(
+    agentOptions: Omit<AgentOptions, "onListenerError" | "onLifecycleEvent">,
+    agentSessionOptions: CodingAgentSessionOptions,
+): Promise<CodingAgentSession>{
     // 创建codingAgentSession
     // 检查 sessionStorage 是否存在,agentConfig.tools 和 agentConfig.toolRegistry 是否冲突；
     // 4. 创建或复用 storage
@@ -134,7 +263,7 @@ export async function createCodingAgentSession(agentOptions: AgentOptions, agent
         tools: agentOptions.tools,
         toolRegistry: agentOptions.toolRegistry,
         streamFn: agentOptions.streamFn,
-        onListenerError: agentOptions.onListenerError,
+        // 不传 onListenerError：Agent 只有 session 的转发监听器，外部监听器的错误在 session.emit 里处理
         initialState: {
             ...agentOptions.initialState, // model 由 Host 决定
             messages: historyMessages
@@ -142,5 +271,6 @@ export async function createCodingAgentSession(agentOptions: AgentOptions, agent
         onLifecycleEvent: createPersistenceHandler(sessionStorage)
     })
 
-    return new CodingAgentSession(agent, sessionStorage)
+    const compactionSettings = agentSessionOptions.compactionSettings ?? DEFAULT_COMPACTION_SETTINGS
+    return new CodingAgentSession(agent, sessionStorage, agentOptions.streamFn, compactionSettings, agentSessionOptions.onListenerError)
 }

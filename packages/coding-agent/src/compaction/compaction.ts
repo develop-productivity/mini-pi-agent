@@ -326,3 +326,5 @@ export function prepareCompaction(
         tokensBefore: estimateContextTokens(buildContext(entries)),
     };
 }
+
+export interface CompactionResult { summary: string; firstKeptEntryId: string; tokensBefore: number; tokensAfter: number }

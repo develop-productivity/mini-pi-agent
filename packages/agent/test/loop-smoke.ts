@@ -482,4 +482,29 @@ const echoCall = { id: "call-1", name: "echo", arguments: { text: "hi" } };
     assert.equal(agent.state.messages.filter((m) => m.role === "tool").length, 1);
 }
 
+// ---- replaceMessages：运行中调用抛错；存的是拷贝，和调用方的数组互不影响 ----
+{
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const agent: Agent = new Agent({
+        streamFn: async function* () {
+            await gate;
+            yield { type: "done", message: { role: "assistant", content: "ok" }, stopReason: "end_turn" };
+        },
+        initialState: { model: "mock" },
+    });
+    const running = agent.prompt("hi");
+    assert.throws(() => agent.replaceMessages([]), /replaceMessages\(\) can only be called between runs/);
+    release();
+    await running;
+
+    const replacement: Message[] = [{ role: "user", content: "summary" }];
+    agent.replaceMessages(replacement);
+    assert.deepEqual(agent.state.messages, replacement);
+    replacement.push({ role: "user", content: "caller pushes later" });
+    assert.equal(agent.state.messages.length, 1, "调用方之后改自己的数组，不应影响 Agent 的历史");
+    await agent.prompt("next");
+    assert.equal(replacement.length, 2, "Agent 追加新消息，不应改到调用方的数组");
+}
+
 console.log("agent smoke ok");

@@ -1,8 +1,8 @@
-import { type StreamFn, type AgentTool, type AgentOptions, type AgentListenerErrorHandler } from "@mini-pi/agent"
+import { type StreamFn, type AgentTool, type AgentOptions } from "@mini-pi/agent"
 import { type ApiConfig, createApi } from "@mini-pi/ai"
 import { CodingAgentSession, createCodingAgentSession, type CodingAgentSessionOptions} from "./coding-agent-session.ts"
 import { createBuiltinTools } from "../tools/builtin.ts"
-
+import type { SessionListenerErrorHandler } from "./types.ts"
 
 export interface CreateSessionOptions {
     model: string;              // 必填：SDK 不替调用方选模型
@@ -11,7 +11,7 @@ export interface CreateSessionOptions {
     tools?: AgentTool[];        // 默认 createBuiltinTools({ cwd })
     cwd?: string;               // 默认 process.cwd()
     sessionPath: string;        // 必填：SDK 不决定文件写在哪（父目录不存在时由 SessionStorage 创建）
-    onListenerError?: AgentListenerErrorHandler; // 可选：监听器抛错时的回调，原样交给 Agent
+    onListenerError?: SessionListenerErrorHandler; // 可选：监听器抛错时的回调（session 的所有事件，含 AgentEvent）
 }
 
 export interface CreateSessionResult {
@@ -39,11 +39,11 @@ export async function createSession(options: CreateSessionOptions): Promise<Crea
         tools: tools,
         streamFn: streamFn ,
         initialState: {model: options.model},
-        onListenerError: options.onListenerError,
     }
     const codingAgentSessionOptions: CodingAgentSessionOptions = {
         sessionPath:options.sessionPath,
         cwd: cwd,
+        onListenerError: options.onListenerError,
     }
     return {
         session: await createCodingAgentSession(agentOptions, codingAgentSessionOptions)

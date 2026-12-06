@@ -1,9 +1,9 @@
 /**
- * renderer：把 AgentEvent 翻译成 AgentUI 的调用。
+ * renderer：把 session 事件（AgentEvent + compaction_* 等）翻译成 AgentUI 的调用。
  * 它只认识事件和 AgentUI 接口，不知道输出是终端、TUI 还是测试里的数组，
  * 所以 CLI 和 TUI 可以共用，换的只是 AgentUI 的实现。
  */
-import type { AgentEvent, AgentEventListener } from "@mini-pi/agent";
+import type { SessionEventListener } from "../runtime/types.ts";
 import type { AgentUI } from "./types.ts";
 
 const PREVIEW_LIMIT = 200;
@@ -14,11 +14,11 @@ function preview(text: string): string {
     return text.includes("\n") ? `${clipped} …` : clipped;
 }
 
-export function createRenderer(ui: AgentUI): AgentEventListener {
+export function createRenderer(ui: AgentUI): SessionEventListener {
     // 当前这条 assistant 消息是否已经输出过文字，用来决定结束时要不要换行
     let wroteText = false;
 
-    return (event: AgentEvent) => {
+    return (event) => {
         switch (event.type) {
             case "agent_start":
                 ui.setStatus("thinking…");
@@ -63,6 +63,23 @@ export function createRenderer(ui: AgentUI): AgentEventListener {
 
             case "agent_end":
                 ui.setStatus("");
+                break;
+            // CLI 的 setStatus 是空实现，所以开始和结束都要 writeLine；setStatus 给 TUI 的状态栏用
+            case "compaction_start":
+                ui.setStatus("compacting…");
+                ui.writeLine("(压缩上下文中…)");
+                break;
+            case "compaction_end":
+                ui.setStatus(""); // 和 agent_end 一样，结束时清掉状态栏
+                // 三种情况互斥：失败带 errorMessage，跳过带 skipped，成功带 result
+                if (event.errorMessage) {
+                    ui.writeLine(`[压缩失败] ${event.errorMessage}`);
+                } else if (event.skipped) {
+                    ui.writeLine("(没有可压缩的内容)");
+                } else if (event.result) {
+                    const { tokensBefore, tokensAfter } = event.result;
+                    ui.writeLine(`(已压缩：${tokensBefore} → ${tokensAfter} tokens)`);
+                }
                 break;
         }
     };

@@ -3,13 +3,13 @@
  *
  * 传输：stdin / stdout 上的 JSONL，一行一个 JSON。
  *   - 调用方 → mini-pi（stdin）：RpcCommand
- *   - mini-pi → 调用方（stdout）：RpcResponse（回应某条命令）或 AgentEvent（运行中的事件流）
+ *   - mini-pi → 调用方（stdout）：RpcResponse（回应某条命令）或 AgentSessionEvent（运行中的事件流，含压缩事件）
  *   - 调用方靠 type 区分：type === "response" 是响应，其余都是事件
  *   - 调试日志只能写 stderr，stdout 只能出现协议数据
  *
  * id：调用方可选地给每条命令带 id，响应原样带回，用来把响应和命令对上。
  */
-import type { AgentEvent } from "@mini-pi/agent";
+import type { AgentSessionEvent } from "../../../runtime/types.ts";
 
 export type RpcCommand =
     // 对话
@@ -39,4 +39,4 @@ export type RpcResponse =
     | { id?: string; type: "response"; command: RpcCommandType | "parse"; success: false; error: string };
 
 /** stdout 上的一行：命令的响应，或者 Agent 的事件。 */
-export type RpcOutput = RpcResponse | AgentEvent;
+export type RpcOutput = RpcResponse | AgentSessionEvent;

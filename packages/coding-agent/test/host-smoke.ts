@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import { parseHostArgs } from "../src/host/args.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "../src/host/modes/rpc/jsonl.ts";
 import { ENV_SESSION_DIR, resolveHostOptions } from "../src/host/bootstrap.ts";
+import { createRenderer } from "../src/host/renderer.ts";
 
 // 参数解析
 assert.deepEqual(parseHostArgs([]), {});
@@ -60,5 +61,29 @@ assert.equal(fromSessionArg.sessionPath, join(cwd, "s.jsonl"));
 
 // 没有默认模型的 provider 必须设置 MODEL
 assert.throws(() => resolveHostOptions({}, { PROVIDER: "groq" }, cwd), /MODEL/);
+
+// ---- renderer：压缩事件的三种结局都要在 CLI 里看得到（CLI 的 setStatus 是空实现），结束时清状态栏 ----
+{
+    const lines: string[] = [];
+    const statuses: string[] = [];
+    const render = createRenderer({
+        write: () => {},
+        writeLine: (text) => lines.push(text),
+        setStatus: (text) => statuses.push(text),
+    });
+    const signal = new AbortController().signal;
+    const result = { summary: "s", firstKeptEntryId: "e1", tokensBefore: 1200, tokensAfter: 300 };
+    await render({ type: "compaction_start", reason: "manual" }, signal);
+    await render({ type: "compaction_end", reason: "manual", result }, signal);
+    await render({ type: "compaction_end", reason: "manual", skipped: true }, signal);
+    await render({ type: "compaction_end", reason: "threshold", errorMessage: "provider down" }, signal);
+    assert.equal(lines.length, 4);
+    assert.match(lines[0] ?? "", /压缩/);
+    assert.match(lines[1] ?? "", /1200 → 300/);
+    assert.match(lines[2] ?? "", /没有可压缩/);
+    assert.match(lines[3] ?? "", /provider down/);
+    assert.ok(!lines.some((line) => line.includes("undefined")));
+    assert.equal(statuses.at(-1), "", "压缩结束后状态栏应清空");
+}
 
 console.log("host smoke ok");

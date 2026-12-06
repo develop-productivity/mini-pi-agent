@@ -5,16 +5,22 @@ import type { SessionEntry,MessageEntry,CompactionEntry } from "./types.ts";
 // 也可以用 system，但多条 system 有的 provider 不喜欢，user 更安全
 
 export function makeSummaryMessage(summary: string): Message{
+    const SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+    const SUMMARY_SUFFIX = "\n</summary>";
     return {
         role: "user",
-        content: summary
+        content: SUMMARY_PREFIX + summary + SUMMARY_SUFFIX
     }
 }
 
+/** 去掉 assistant 消息上的 usage；其他消息原样返回。不修改原对象。 */
+function withoutUsage(message: Message): Message {
+    if (message.role !== "assistant") return message;
+    const { usage: _usage, ...rest } = message;
+    return rest;
+}
+
 export function buildContext(entries: SessionEntry[]): Message[] {
-    // 从后往前找最后一条 compaction entry，兼容 ES2022 运行目标。
-    //         没找到 → 情况 A：直接过滤所有 message entry 输出
-    // findlast 
     let compactionEntry: CompactionEntry | undefined;
     for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
@@ -25,21 +31,20 @@ export function buildContext(entries: SessionEntry[]): Message[] {
         }
     }
     if (!compactionEntry) {
-        let messages: Message[];
-        messages = entries.filter(e => e.type === "message").map(e => e.message)
-        return messages;
+        return entries.filter(e => e.type === "message").map(e => e.message)
     } 
-    // [makeSummaryMessage(compaction.summary),
-    //       ...从 firstKeptId 到 compaction 之前的 message entries,
-    //       ...compaction 之后的 message entries]
-    const firstkeepID = compactionEntry.firstKeptEntryId
-    const firstKeptIndex = entries.findIndex(e => e.id === firstkeepID);
+    const firstKeptId  = compactionEntry.firstKeptEntryId
+    const firstKeptIndex = entries.findIndex(e => e.id === firstKeptId );
     const compactionIndex = entries.findIndex(e => e.id === compactionEntry.id);
-    // 不使用id，而是使用 
-    const keepEntries = entries.slice(firstKeptIndex, compactionIndex).filter((e):e is MessageEntry => e.type === "message").map(e => e.message);
-    // 获取 compactionIndex 之后的所有元素（不包含 compactionIndex 本身）
+    const keepEntries = firstKeptIndex === -1
+        ? []                                  // 找不到：不保留
+        : entries.slice(firstKeptIndex, compactionIndex)
+                .filter((e):e is MessageEntry => e.type === "message")
+                .map(e => e.message)
+                .map(withoutUsage);
     const afterCompaction = entries.slice(compactionIndex + 1).filter((e):e is MessageEntry => e.type === "message").map(e => e.message);
-    
+
+
     return [
         makeSummaryMessage(compactionEntry.summary),
         ...keepEntries,

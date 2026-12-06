@@ -14,6 +14,7 @@ import {
     TOOL_RESULT_MAX_CHARS,
     type CompactionSettings,
 } from "../src/compaction/index.ts";
+import { buildContext } from "../src/session/build.ts";
 import type { CompactionEntry, MessageEntry, SessionEntry } from "../src/session/types.ts";
 
 // 16 个字符 → 估算 4 个 token，方便心算
@@ -215,5 +216,14 @@ await assert.rejects(generateSummary({ ...base, streamFn: throwing }), /fetch fa
 // 和 mock provider 连起来：mock 把不带 tools 的请求当成压缩请求，返回固定摘要
 const mock = createMockApi({ script: [] });
 assert.match(await generateSummary({ ...base, streamFn: (request) => mock.stream(request) }), /\[mock summary\]/);
+
+// ---- buildContext：firstKeptEntryId 找不到时不保留旧原文，只用“摘要 + 压缩之后的消息” ----
+{
+    const entries: SessionEntry[] = [msg("u1", "user"), msg("a1", "assistant"), compaction("c1", "S1", "missing"), msg("u2", "user")];
+    const context = buildContext(entries);
+    assert.equal(context.length, 2, "不能用 -1 去 slice，把压缩前的原文带回来");
+    assert.match(context[0]?.content ?? "", /<summary>\nS1\n<\/summary>/);
+    assert.equal(context[1], (entries[3] as MessageEntry).message);
+}
 
 console.log("compaction smoke ok");

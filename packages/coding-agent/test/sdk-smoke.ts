@@ -7,8 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMockApi, type CompletionRequest } from "@mini-pi/ai";
-import type { AgentEvent, StreamFn } from "@mini-pi/agent";
-import { createSession } from "../src/index.ts";
+import type { StreamFn } from "@mini-pi/agent";
+import { createSession, type AgentSessionEvent } from "../src/index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mini-pi-sdk-"));
 const sessionPath = (name: string) => join(dir, "sessions", `${name}.jsonl`);
@@ -22,7 +22,7 @@ try {
             cwd: dir,
             sessionPath: sessionPath("api"),
         });
-        const events: AgentEvent[] = [];
+        const events: AgentSessionEvent[] = [];
         session.subscribe((event) => {
             events.push(event);
         });

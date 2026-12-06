@@ -1,6 +1,6 @@
 # 上下文压缩
 
-2026-11-30 · AI 起草，用户拍板 · 已确认，代码由用户实现
+2026-11-30 · AI 起草，用户拍板 · 已确认，代码由用户实现；第 1–4 步已完成
 
 ## 要解决什么
 
@@ -25,6 +25,8 @@ Agent 每一轮都把完整历史发给模型。工具结果（读文件、bash 
 | 4 | 窗口大小 | 环境变量 `MINI_PI_CONTEXT_WINDOW`，默认 128000；`reserveTokens`、`keepRecentTokens` 为常量默认值，可由参数覆盖 |
 | 5 | 替换 Agent 历史 | 给 Agent 加 `replaceMessages(messages)`，参考 pi 直接替换 state 里的历史 |
 | 6 | 事件 | 发 `compaction_start` / `compaction_end` |
+| 7 | 监听器类型 | 沿用 `runtime/types.ts` 的 `AgentSessionEvent`（`AgentEvent` + 压缩事件）和 `SessionEventListener`；session 向 Agent 只订阅一次并转发；还不会发出的事件不进公开类型（见[决定](../decisions/2026-12-06-session-event-forwarding.md)） |
+| 8 | dispose 时正在压缩 | 和 prompt 一样：先中止压缩，再等它结束 |
 
 ## 方案
 
@@ -112,19 +114,19 @@ compact(reason: "manual" | "threshold" = "manual"): Promise<CompactionResult | u
 
 **阈值触发**：`session.prompt()` 里 `agent.prompt()` 结束后，取最后一条 assistant 消息。不是 `aborted`，并且 `shouldCompact(estimateContextTokens(agent.state.messages))` 成立时，调用 `compact("threshold")`。阈值压缩失败不影响这次 prompt 的结果。
 
-**中止**：压缩有自己的 `AbortController`，`session.abort()` 同时中止它。
+**中止**：压缩有自己的 `AbortController`，`session.abort()` 同时中止它；`dispose()` 也先中止压缩、再等它结束。压缩只在生成摘要时能被打断，摘要生成后的写入不打断。压缩中调用 `prompt()` 会抛错。
 
-**事件**：session 的监听器类型改为
+**事件**：session 的监听器类型改为（`runtime/types.ts`）
 
 ```ts
-export type CodingAgentSessionEvent =
+export type AgentSessionEvent =
     | AgentEvent
     | { type: "compaction_start"; reason: "manual" | "threshold" }
     | { type: "compaction_end"; reason: "manual" | "threshold";
         result?: CompactionResult; skipped?: boolean; errorMessage?: string };
 ```
 
-压缩事件只存在于 coding-agent 层，不进 `@mini-pi/agent` 的 `AgentEvent`：Agent 不知道压缩的存在。
+压缩事件只存在于 coding-agent 层，不进 `@mini-pi/agent` 的 `AgentEvent`：Agent 不知道压缩的存在。session 向 Agent 只订阅一次，把 AgentEvent 转发给自己的监听器；压缩事件由 session 直接发给同一组监听器，监听器出错交给 `onListenerError`。
 
 ### 6. `buildContext` 的修正
 
@@ -175,5 +177,5 @@ export type CodingAgentSessionEvent =
 ## 自审
 
 - 依赖方向不变：ai 只加类型和字段；agent 只加 `replaceMessages`，不知道压缩；压缩逻辑全部在 coding-agent。
-- 对外接口变化：`@mini-pi/ai` 新增 `Usage` 和一个可选字段；`@mini-pi/agent` 新增一个方法；`@mini-pi/coding-agent` 的 session 监听器类型变成 `CodingAgentSessionEvent`。现有调用方只处理 `AgentEvent` 的分支，不受影响，但 rpc 的 `RpcOutput` 需要把新事件加进去。
+- 对外接口变化：`@mini-pi/ai` 新增 `Usage` 和一个可选字段；`@mini-pi/agent` 新增一个方法；`@mini-pi/coding-agent` 的 session 监听器类型变成 `AgentSessionEvent`（从包入口导出），`createSession` 的 `onListenerError` 改为接收 `AgentSessionEvent`。现有调用方只处理 `AgentEvent` 的分支，不受影响，但 rpc 的 `RpcOutput` 需要把新事件加进去。
 - 未决：摘要说明用中文还是英文。建议英文，和 pi 一致，模型对英文的结构化指令更稳定。
