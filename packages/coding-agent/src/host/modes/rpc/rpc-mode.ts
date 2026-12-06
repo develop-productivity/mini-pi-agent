@@ -10,8 +10,12 @@
  * 命令：prompt 是异步命令（先回应、再在后台运行）；compact 在压缩完成后才回应（data 是结果）；
  * 其余都是同步命令（调用后立刻回应）。
  *
- * 压缩期间（手动 compact，或 prompt 结束后的阈值压缩）Agent 没在运行：steer / follow_up 只会进队列，
- * 要等下一次 prompt 才插入，所以和 prompt / compact 一样直接拒绝；调用方等 compaction_end 后再发。
+ * 压缩期间（手动 compact，或 prompt 结束后的阈值压缩）Agent 没在运行：
+ * - steer / follow_up 先缓存（回应 success），压缩结束后自动发出：第一条作为新的 prompt，其余按顺序作为 follow_up。
+ *   交给 session 的队列不行：Agent 没在运行，队列要等下一次 prompt 才会被取出。
+ * - 压缩期间收到 abort：缓存不自动发出（同“abort 不清空队列”的决定），留到下一次 prompt 作为 follow_up；
+ *   clear_queue 会把缓存一起取回。
+ * - prompt / compact 直接拒绝，调用方等 compaction_end 后再发。
  */
 import { stdin, stdout } from "node:process";
 import type { Readable, Writable } from "node:stream";
@@ -56,6 +60,42 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
     });
 
     let running: Promise<void> | undefined;
+    /** 压缩期间收到的 steer / follow_up，压缩结束后发出。 */
+    let pending: Array<{ type: "steer" | "follow_up"; message: string }> = [];
+    /** 压缩期间收到过 abort：这次压缩结束后不自动发出缓存。 */
+    let abortedWhileCompacting = false;
+
+    /** 在后台跑一轮 prompt；结束后清 running，并发出这期间（阈值压缩时）缓存的输入。 */
+    function startPrompt(message: string): void {
+        // 上次压缩被中止后留下的缓存：作为这一轮的 follow_up
+        for (const item of pending) session.followUp(item.message);
+        pending = [];
+        abortedWhileCompacting = false;
+        running = session
+            .prompt(message)
+            .catch((error) => {
+                // 已经回应过 success，这里不能再给同一个 id 回第二条响应；写到 stderr
+                process.stderr.write(`[rpc] prompt failed: ${String(error)}\n`);
+            })
+            .finally(() => {
+                running = undefined;
+                flushPending();
+            });
+    }
+
+    /** 压缩结束、空闲时发出缓存：第一条作为 prompt，其余排成 follow_up。 */
+    function flushPending(): void {
+        if (running || pending.length === 0) return;
+        if (abortedWhileCompacting) {
+            abortedWhileCompacting = false; // 留着缓存，下一次 prompt 再带上
+            return;
+        }
+        const [first, ...rest] = pending;
+        pending = [];
+        if (!first) return;
+        startPrompt(first.message);
+        for (const item of rest) session.followUp(item.message);
+    }
 
     function handleCommand(command: RpcCommand): void {
         const { id } = command;
@@ -72,43 +112,41 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
                     return;
                 }
                 output({ id, type: "response", command: "prompt", success: true });
-                running = session
-                    .prompt(command.message)
-                    .catch((error) => {
-                        // 已经回应过 success，这里不能再给同一个 id 回第二条响应；写到 stderr
-                        process.stderr.write(`[rpc] prompt failed: ${String(error)}\n`);
-                    })
-                    .finally(() => {
-                        running = undefined;
-                    });
+                startPrompt(command.message);
                 return;
             }
             case "steer": {
                 // 同步命令的示例：直接调用、立刻回应
                 if (session.getState().isCompacting) {
-                    output(failure(id, "steer", COMPACTING_ERROR));
-                    return;
+                    pending.push({ type: "steer", message: command.message });
+                } else {
+                    session.steer(command.message);
                 }
-                session.steer(command.message);
                 output({ id, type: "response", command: "steer", success: true });
                 return;
             }
             case "follow_up":
                 if (session.getState().isCompacting) {
-                    output(failure(id, "follow_up", COMPACTING_ERROR));
-                    return;
+                    pending.push({ type: "follow_up", message: command.message });
+                } else {
+                    session.followUp(command.message);
                 }
-                session.followUp(command.message)
                 output({id, type: "response", command: "follow_up", success: true})
                 return;
             case "abort":
                 // 不清队列：调用方要取回排队消息，先发 clear_queue 再发 abort
+                if (session.getState().isCompacting && pending.length > 0) abortedWhileCompacting = true;
                 session.abort()
                 output({id, type:"response", command:"abort", success:true})
                 return;
-            case "clear_queue":
-                output({id, type: "response", command:"clear_queue", success:true,  data: session.clearQueue()})
+            case "clear_queue": {
+                // 连同压缩期间缓存的输入一起取回
+                const queued = session.clearQueue();
+                for (const item of pending) (item.type === "steer" ? queued.steering : queued.followUp).push(item.message);
+                pending = [];
+                output({ id, type: "response", command: "clear_queue", success: true, data: queued });
                 return;
+            }
             case "get_state":
                 output({id, type:"response", command:"get_state", success: true, data:session.getState()})
                 return;
@@ -132,10 +170,12 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
                     (result) => {
                         running = undefined;
                         output({ id, type: "response", command: "compact", success: true, data: result ?? null });
+                        flushPending();
                     },
                     (error: unknown) => {
                         running = undefined;
                         output(failure(id, "compact", error));
+                        flushPending();
                     },
                 );
                 return;

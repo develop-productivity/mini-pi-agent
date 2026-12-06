@@ -19,12 +19,12 @@ export interface ToolCall {
  * 失败也编码成一条 assistant 消息，而不是抛异常（参考 pi）。
  */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "error" | "aborted";
+/** 一次模型请求的 token 用量：provider 返回的数字（mock 按字符数估算）。 */
 export interface Usage {
+    /** 输入：这次请求发给模型的全部上下文。 */
     inputTokens: number;
+    /** 输出：模型这次生成的内容。 */
     outputTokens: number;
-    // totalTokens: number;
-    // cacheRead?: number;
-	// cacheWrite?: number;
 }
 
 export interface AssistantMessage {
@@ -35,7 +35,11 @@ export interface AssistantMessage {
     stopReason?: StopReason;
     /** stopReason 为 "error" / "aborted" 时的说明。 */
     errorMessage?: string;
-    usage?: Usage
+    /**
+     * 产生这条消息的那次请求的 token 用量；provider 没返回时没有这个键（不编造 0）。
+     * 上下文压缩用它判断当前上下文有多大；旧数据和手写的消息里也没有。
+     */
+    usage?: Usage;
 }
 
 export type Message =

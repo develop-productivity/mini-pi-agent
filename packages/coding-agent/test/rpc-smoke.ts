@@ -1,7 +1,8 @@
 /**
  * rpc smoke：用内存流代替 stdin / stdout 跑 rpc 模式。
  * 覆盖：命令和响应的对应、事件转发、compact 命令（成功 / 跳过 / 运行中拒绝），
- * 以及压缩期间（阈值压缩发生在 prompt 结束后）prompt / steer / follow_up / compact 被拒绝、get_state 显示 isCompacting。
+ * 以及压缩期间（阈值压缩发生在 prompt 结束后）：prompt / compact 被拒绝；steer / follow_up 先缓存、压缩结束后自动发出，
+ * 压缩被中止时留着、可以用 clear_queue 取回；get_state 显示 isCompacting。
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -148,18 +149,33 @@ try {
         rpc.send({ id: "s1", type: "get_state" });
         const state = (await rpc.response("s1")).data as { isRunning: boolean; isCompacting: boolean };
         assert.deepEqual([state.isRunning, state.isCompacting], [false, true]);
-        for (const [id, type] of [["x1", "prompt"], ["x2", "steer"], ["x3", "follow_up"], ["x4", "compact"]] as const) {
+        // prompt / compact：拒绝
+        for (const [id, type] of [["x1", "prompt"], ["x4", "compact"]] as const) {
             rpc.send(type === "compact" ? { id, type } : { id, type, message: "too early" });
             const rejected = await rpc.response(id);
             assert.equal(rejected.success, false, `${type} 在压缩期间应被拒绝`);
             assert.match(rejected.error ?? "", /正在压缩/);
         }
-        assert.deepEqual(rpc.session.clearQueue(), { steering: [], followUp: [] }, "被拒绝的 steer / follow_up 不应进队列");
+        // steer / follow_up：接受并缓存，不进 session 的队列（Agent 没在运行，进队列要等下一次 prompt）
+        rpc.send({ id: "x2", type: "steer", message: "buffered steer" });
+        rpc.send({ id: "x3", type: "follow_up", message: "buffered follow-up" });
+        assert.equal((await rpc.response("x2")).success, true);
+        assert.equal((await rpc.response("x3")).success, true);
+        assert.deepEqual(rpc.session.clearQueue(), { steering: [], followUp: [] }, "缓存的输入不应进 session 的队列");
 
+        // 放行摘要：压缩成功后自动发出缓存——第一条作为 prompt，第二条作为这一轮的 follow_up
         ended = rpc.waitFor((line) => line.type === "compaction_end");
+        const autoRunEnded = rpc.waitFor((line) => line.type === "agent_end");
         releaseSummary();
         const end = await ended;
         assert.ok(end.result, "放行后阈值压缩应成功");
+        await autoRunEnded;
+        const userMessages = rpc.lines
+            .filter((line) => line.type === "message_end")
+            .map((line) => (line.message as { role: string; content: string }))
+            .filter((message) => message.role === "user")
+            .map((message) => message.content);
+        assert.deepEqual(userMessages.slice(-2), ["buffered steer", "buffered follow-up"]);
         await new Promise((resolve) => setTimeout(resolve, 20));
 
         // 压缩结束后恢复正常
@@ -167,6 +183,7 @@ try {
         assert.equal(((await rpc.response("s2")).data as { isCompacting: boolean }).isCompacting, false);
         rpc.send({ id: "p3", type: "prompt", message: "turn three" });
         assert.equal((await rpc.response("p3")).success, true);
+        await rpc.waitFor((line) => line.type === "agent_end");
         await rpc.close();
     }
     {
@@ -204,10 +221,16 @@ try {
         const started = rpc.waitFor((line) => line.type === "compaction_start");
         rpc.send({ id: "c1", type: "compact" });
         await started;
+        rpc.send({ id: "q1", type: "follow_up", message: "kept after abort" });
         rpc.send({ id: "a1", type: "abort" });
         const aborted = await rpc.response("c1");
         assert.equal(aborted.success, false);
         assert.match(aborted.error ?? "", /中止/);
+        // 被中止的压缩：缓存不自动发出，clear_queue 能取回
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.ok(!rpc.lines.slice(rpc.lines.indexOf(aborted)).some((line) => line.type === "agent_start"), "中止后不应自动开始一轮");
+        rpc.send({ id: "q2", type: "clear_queue" });
+        assert.deepEqual((await rpc.response("q2")).data, { steering: [], followUp: ["kept after abort"] });
 
         // 摘要出错
         failSummary = true;

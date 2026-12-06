@@ -122,7 +122,7 @@ function stepIndex(messages: Message[]): number {
 /**
  * 不传 tools（或传空数组）的请求，一律当成上下文压缩请求：返回一段固定摘要并 end_turn，
  * 不走脚本。所以测试工具调用时一定要传 tools，否则 mock 不会要求调用工具。
- *（上下文压缩本身未实现，见 docs/DESIGN.md。）
+ * 上下文压缩的摘要请求就是不带 tools 的（见 coding-agent 的 compaction/）。
  */
 function looksLikeCompaction(req: CompletionRequest): boolean {
   return !req.tools || req.tools.length === 0;
@@ -189,14 +189,14 @@ export function createMockApi(options: MockOptions = {}): Api {
     const text = step.text ?? "";
 
     const stopReason = stopReasonFor(step, toolCalls);
-    const usage =  {
-        inputTokens: estimateTokens(req.messages.map((m) => m.content ?? "").join("")),
-        outputTokens: estimateTokens(text),
-      }
+    const usage = {
+      inputTokens: estimateTokens(req.messages.map((m) => m.content ?? "").join("")),
+      outputTokens: estimateTokens(text),
+    };
     return {
       message: { role: "assistant", content: text, ...(toolCalls ? { toolCalls } : {}), stopReason, usage },
       stopReason,
-      usage:usage
+      usage,
     };
   }
   return {

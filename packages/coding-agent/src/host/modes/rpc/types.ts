@@ -31,7 +31,7 @@ export interface RpcState {
     model: string;
     sessionPath: string;
     isRunning: boolean;
-    /** 正在压缩：这时 isRunning 为 false，但 prompt / steer / follow_up / compact 都会被拒绝。 */
+    /** 正在压缩：这时 isRunning 为 false；prompt / compact 会被拒绝，steer / follow_up 先缓存，压缩结束后自动发出。 */
     isCompacting: boolean;
     // 判断能不能发下一条 prompt：以收到 agent_end（之后若有 compaction_start，则是 compaction_end）为准。
     // agent_end 之后到 session.prompt() 返回之间有一小段时间，isRunning、isCompacting 都是 false，prompt 仍会被拒。

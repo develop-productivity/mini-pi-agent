@@ -96,8 +96,8 @@ mini-pi-agent/
 保留的核心：
 - Tool 接口和 registry 属于 `@mini-pi/agent`
 - 内置工具、sandbox、hooks 和 MCP 由 `coding-agent` 组合后注入 Agent
-- Provider：`createApi()` → `{ complete(req): Promise<CompletionResponse> }`；流式 `stream(req)` 未实现
-- 上下文压缩（未实现）：超限时调用不带 tools 的 `complete()` 生成摘要，append 一条 marker，历史不删
+- Provider：`createApi()` → `{ complete(req), stream(req) }`；Agent loop 直接用 `stream()` 输出的 `StreamEvent`
+- 上下文压缩（`coding-agent` 的 `compaction/`）：手动或每轮结束后超过阈值时，调用不带 tools 的模型生成摘要，append 一条 compaction entry，历史不删；`buildContext` 用“摘要 + 保留段 + 之后的消息”重建上下文（见 `docs/designs/2026-11-30-context-compaction.md`）
 - Session：append-only JSONL，`appendMessage()` + `getEntries()` + `buildContext()`
 - Hooks：`register(kind, matcher, hook)` + `run(kind, ctx, toolName?)`
 - MCP：stdio JSON-RPC，外部 server 的 tool 注册为本地 Tool
@@ -181,8 +181,8 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 | 权限引擎 | retry + 退避 | 放到 provider 内部简化 |
 | MCP 插件 | | |
 | Skills 插件 | | |
-| 流式输出（SSE，未实现） | | 先用非流式 complete() 跑通循环，再加 stream() |
-| 上下文压缩（未实现） | | 超限时摘要，只 append 一条 marker，历史不删 |
+| 流式输出（SSE） | | 已实现：agent loop 基于 stream() |
+| 上下文压缩 | | 已实现：手动 + 阈值，摘要只 append 一条 entry，历史不删 |
 | append-only JSONL | | |
 | 路径约束 + bash 约束 | | |
 | OpenAI 兼容格式 + mock | Anthropic 原生格式 | DeepSeek、OpenRouter 都走 OpenAI 兼容接口，一种 translator 就够 |
