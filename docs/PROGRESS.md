@@ -1,6 +1,6 @@
 # mini-pi-agent 开发进度
 
-## 当前状态：Agent 双层循环、最小 CLI、Session 持久化与恢复已跑通，SDK 入口已提供
+## 当前状态：Agent 双层循环、最小 CLI、Session 持久化与恢复已跑通，SDK 入口已提供，上下文压缩已完成
 
 `npm run typecheck` 已清零，`npm run smoke` 通过包内测试和跨包测试。`Agent.prompt()` 通过注入的 `StreamFn` 跑完"模型调用 → 工具执行 → 结果回填 → 再次调用模型"，steering / follow-up 已接入，完整事件序列由 agent smoke 断言。
 
@@ -20,6 +20,7 @@
 | `@mini-pi/coding-agent` session | 基础完成 | `message_end` 写 JSONL，重开时 `buildContext` 恢复历史，`dispose()`；手动压缩 `compact()`；向 Agent 只订阅一次并转发事件；由 session smoke 覆盖 |
 | `@mini-pi/coding-agent` SDK | 基础完成 | `createSession()` 只用显式参数组装；Host 的 bootstrap 负责把环境变量转成参数；ai 的 `apiConfigFromEnv` 是唯一读 provider 环境变量的地方 |
 | `@mini-pi/coding-agent` MCP | 代码已迁移 | 已纳入 typecheck，尚未接入 Agent 和 CLI |
+| `@mini-pi/coding-agent` 上下文压缩 | 完成 | 手动（`/compact`、rpc `compact`）+ 每轮结束后按阈值自动压缩；`MINI_PI_CONTEXT_WINDOW`；见[设计](designs/2026-11-30-context-compaction.md) |
 | 包内与跨包 smoke | 完成 | ai、agent、coding-agent 各自 smoke，根级验证三包协作 |
 
 ### 下一步
@@ -29,7 +30,7 @@
 3. ~~新建 CLI 宿主~~ 最小 CLI 已完成：`packages/coding-agent/src/host/`（bootstrap / renderer / cli），`PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts [--session <path>] [--session-dir <dir>]` 跑通一整轮（session 目录也可用 `MINI_PI_SESSION_DIR`，默认 `<cwd>/.sessions/`）；根目录 `cli` 脚本由用户补回；Ctrl+C 中止还没验证（需要在真实终端里手动试）。
 4. ~~将 session 接入 Agent，验证 JSONL 恢复和 context 构建。~~ 已完成，见 `test/session-smoke.ts`。
 5. ~~Host 运行模式~~ 已完成（[设计](designs/2026-11-22-host-modes.md)）：interactive、print（text 输出，失败时非 0 退出码）、rpc（prompt / steer / follow_up / abort / clear_queue / get_state / set_model）都已可用；print 的 json 输出未做。
-6. ~~Host 端流式渲染~~ 已完成（renderer 接 `message_update.delta`）。上下文压缩按[设计](designs/2026-11-30-context-compaction.md)分 6 步实现：第 1 步（usage 放到 `AssistantMessage` 上）、第 2 步（token 估算、阈值、`prepareCompaction`）、第 3 步（`serializeConversation`、`generateSummary`）、第 4 步（`Agent.replaceMessages`、`buildContext` 修正、`session.compact()` 和压缩事件、session 事件转发、interactive 的 `/compact`，[审查](reviews/2026-12-06-context-compaction-step4.md)）、第 5 步（每轮结束后按阈值自动压缩、`MINI_PI_CONTEXT_WINDOW`、`createSession({ compaction })`）已完成，由 compaction / session / sdk / host / agent smoke 覆盖；下一步是第 6 步：rpc 的 `compact` 命令，同时处理阈值压缩期间 rpc 的行为（压缩中 `prompt` 被拒、`steer` 只进队列、`get_state` 的 `isRunning` 为 false，见[第 5 步审查](reviews/2026-12-06-context-compaction-step5.md)第 3 条）。
+6. ~~Host 端流式渲染~~ 已完成（renderer 接 `message_update.delta`）。上下文压缩按[设计](designs/2026-11-30-context-compaction.md)分 6 步实现：第 1 步（usage 放到 `AssistantMessage` 上）、第 2 步（token 估算、阈值、`prepareCompaction`）、第 3 步（`serializeConversation`、`generateSummary`）、第 4 步（`Agent.replaceMessages`、`buildContext` 修正、`session.compact()` 和压缩事件、session 事件转发、interactive 的 `/compact`，[审查](reviews/2026-12-06-context-compaction-step4.md)）、第 5 步（每轮结束后按阈值自动压缩、`MINI_PI_CONTEXT_WINDOW`、`createSession({ compaction })`）已完成，由 compaction / session / sdk / host / agent smoke 覆盖；第 6 步（rpc 的 `compact` 命令，压缩期间拒绝 prompt / steer / follow_up，`get_state` 增加 `isCompacting`）已完成，由 rpc smoke 覆盖。上下文压缩全部完成。
 7. 实现 hooks、权限弹窗和 MCP/Skill 工具注册。
 8. 完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。
 

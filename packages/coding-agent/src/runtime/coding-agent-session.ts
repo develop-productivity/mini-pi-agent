@@ -47,7 +47,10 @@ export interface CodingAgentSessionOptions {
 export interface CodingAgentSessionState {
     model: string;
     sessionPath: string;
+    /** Agent 正在跑一轮（模型调用或工具执行）。 */
     isRunning: boolean;
+    /** 正在压缩（手动或阈值）。这时 Agent 没在运行，isRunning 为 false，但不能 prompt / compact。 */
+    isCompacting: boolean;
 }
 
 export class CodingAgentSession {
@@ -242,7 +245,8 @@ export class CodingAgentSession {
         return {
             model:this.agent.state.model,
             sessionPath: this.sessionStorage.getMetadata().path,
-            isRunning: this.agent.state.isRunning
+            isRunning: this.agent.state.isRunning,
+            isCompacting: this.compactionController !== undefined,
         }
     }
     async dispose(): Promise<void> {

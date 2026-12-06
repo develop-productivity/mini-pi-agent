@@ -1,6 +1,6 @@
 # 上下文压缩
 
-2026-11-30 · AI 起草，用户拍板 · 已确认，代码由用户实现；第 1–5 步已完成
+2026-11-30 · AI 起草，用户拍板 · 已确认，第 1–6 步已完成
 
 ## 要解决什么
 
@@ -28,7 +28,7 @@ Agent 每一轮都把完整历史发给模型。工具结果（读文件、bash 
 | 7 | 监听器类型 | 沿用 `runtime/types.ts` 的 `AgentSessionEvent`（`AgentEvent` + 压缩事件）和 `SessionEventListener`；session 向 Agent 只订阅一次并转发；还不会发出的事件不进公开类型（见[决定](../decisions/2026-12-06-session-event-forwarding.md)） |
 | 8 | dispose 时正在压缩 | 和 prompt 一样：先中止压缩，再等它结束 |
 | 9 | 小窗口时的默认值 | 没指定的 `reserveTokens`、`keepRecentTokens` 取 min(默认值, 窗口 × 25%)；显式给的值不缩放（第 5 步审查第 2 条） |
-| 10 | 阈值压缩期间的 rpc 行为 | 留给第 6 步和 `compact` 命令一起设计（第 5 步审查第 3 条） |
+| 10 | 阈值压缩期间的 rpc 行为 | 第 6 步处理（第 5 步审查第 3 条）：`get_state` 增加 `isCompacting`；压缩期间 `prompt`、`steer`、`follow_up`、`compact` 都返回失败，调用方等 `compaction_end` 再发（AI 定，用户同意第 6 步一起做） |
 
 ## 方案
 
@@ -140,7 +140,7 @@ export type AgentSessionEvent =
 
 - 设置：`bootstrap` 读 `MINI_PI_CONTEXT_WINDOW`（必须是正整数，写错直接报错），作为 `createSession({ compaction })` 的参数传进去；`compaction` 是 `Partial<CompactionSettings>`，没给的字段用默认值；SDK 本身不读环境变量（同 SDK 的决定）。
 - interactive：输入 `/compact` 时调用 `session.compact()`；renderer 显示“压缩中…”和“已压缩：before → after tokens”。阈值压缩每轮都可能检查一次，大多会跳过，所以只显示成功和失败，开始和跳过不打印。阈值压缩发生在 `session.prompt()` 里，interactive 靠压缩事件知道正在压缩，压缩中的输入不当 steer。
-- rpc：新增 `{ type: "compact" }` 命令，响应 `data` 是 `CompactionResult`；压缩事件和其他事件一样原样转发。
+- rpc：新增 `{ type: "compact" }` 命令，压缩完成后才回应，`data` 是 `CompactionResult`，没有可压缩的内容时是 `null`；失败时回应 `success: false`。prompt 运行中、正在压缩时拒绝。压缩事件和其他事件一样原样转发，在 `compact` 的响应之前。压缩期间 Agent 没在运行，`steer` / `follow_up` 只会进队列，所以和 `prompt` 一样直接拒绝；`get_state` 的 `isCompacting` 表示正在压缩。
 - print：不改，阈值压缩照常生效。
 
 ## 实现顺序

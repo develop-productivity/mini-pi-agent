@@ -7,17 +7,25 @@
  *
  * 和 interactive 的区别只在“输入从哪来、输出到哪去”：session 是同一个，renderer 换成了 JSONL 输出。
  *
- * 命令：prompt 是异步命令（先回应、再在后台运行）；其余都是同步命令（调用后立刻回应）。
+ * 命令：prompt 是异步命令（先回应、再在后台运行）；compact 在压缩完成后才回应（data 是结果）；
+ * 其余都是同步命令（调用后立刻回应）。
+ *
+ * 压缩期间（手动 compact，或 prompt 结束后的阈值压缩）Agent 没在运行：steer / follow_up 只会进队列，
+ * 要等下一次 prompt 才插入，所以和 prompt / compact 一样直接拒绝；调用方等 compaction_end 后再发。
  */
 import { stdin, stdout } from "node:process";
+import type { Readable, Writable } from "node:stream";
 import type { CodingAgentSession } from "../../../runtime/coding-agent-session.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcCommandType, RpcOutput, RpcResponse } from "./types.ts";
 
-/** stdout 只能写协议数据；所有输出都经过这里。 */
-function output(value: RpcOutput): void {
-    stdout.write(serializeJsonLine(value));
+/** 输入输出流：默认是 stdin / stdout，测试里换成内存流。 */
+export interface RpcIO {
+    input: Readable;
+    output: Writable;
 }
+
+const COMPACTING_ERROR = "正在压缩上下文，请等 compaction_end 后再发";
 
 function failure(id: string | undefined, command: RpcCommandType | "parse", error: unknown): RpcResponse {
     const message = error instanceof Error ? error.message : String(error);
@@ -36,7 +44,12 @@ function parseCommand(line: string): RpcCommand {
     return value as RpcCommand;
 }
 
-export function runRpcMode(session: CodingAgentSession): Promise<void> {
+export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: stdin, output: stdout }): Promise<void> {
+    /** 输出流只能写协议数据；所有输出都经过这里。 */
+    function output(value: RpcOutput): void {
+        io.output.write(serializeJsonLine(value));
+    }
+
     // Agent 事件原样转发成一行 JSON；调用方靠 type !== "response" 识别事件
     session.subscribe((event) => {
         output(event);
@@ -50,6 +63,10 @@ export function runRpcMode(session: CodingAgentSession): Promise<void> {
             case "prompt": {
                 // 异步命令的示例：先回应“已接受”，再在后台运行；
                 // 运行过程和结果通过事件流（message_* / agent_end）告诉调用方。
+                if (session.getState().isCompacting) {
+                    output(failure(id, "prompt", COMPACTING_ERROR));
+                    return;
+                }
                 if (running) {
                     output(failure(id, "prompt", "已有运行中的 prompt，请用 steer / follow_up"));
                     return;
@@ -68,11 +85,19 @@ export function runRpcMode(session: CodingAgentSession): Promise<void> {
             }
             case "steer": {
                 // 同步命令的示例：直接调用、立刻回应
+                if (session.getState().isCompacting) {
+                    output(failure(id, "steer", COMPACTING_ERROR));
+                    return;
+                }
                 session.steer(command.message);
                 output({ id, type: "response", command: "steer", success: true });
                 return;
             }
             case "follow_up":
+                if (session.getState().isCompacting) {
+                    output(failure(id, "follow_up", COMPACTING_ERROR));
+                    return;
+                }
                 session.followUp(command.message)
                 output({id, type: "response", command: "follow_up", success: true})
                 return;
@@ -91,6 +116,30 @@ export function runRpcMode(session: CodingAgentSession): Promise<void> {
                 session.setModel(command.model)
                 output({id, type:"response", command:"set_model", success:true})
                 return;
+            case "compact": {
+                // 和 prompt 共用 running：压缩期间 prompt 被拒绝，stdin 关闭时也会等它结束
+                if (session.getState().isCompacting) {
+                    output(failure(id, "compact", COMPACTING_ERROR));
+                    return;
+                }
+                if (running) {
+                    output(failure(id, "compact", "有运行中的 prompt，等它结束后再压缩"));
+                    return;
+                }
+                // 压缩完成后才回应：结果放在 data 里；过程通过 compaction_start / compaction_end 事件告诉调用方。
+                // 先清 running 再回应：调用方收到响应后马上发下一条命令，不能被当成“还在运行”拒绝
+                running = session.compact("manual").then(
+                    (result) => {
+                        running = undefined;
+                        output({ id, type: "response", command: "compact", success: true, data: result ?? null });
+                    },
+                    (error: unknown) => {
+                        running = undefined;
+                        output(failure(id, "compact", error));
+                    },
+                );
+                return;
+            }
             default: {
                 // 编译期穷尽检查：RpcCommand 新增了类型却忘了处理，这里会报类型错误
                 const unknownCommand: never = command;
@@ -102,7 +151,7 @@ export function runRpcMode(session: CodingAgentSession): Promise<void> {
 
     return new Promise((resolve) => {
         attachJsonlLineReader(
-            stdin,
+            io.input,
             (line) => {
                 if (!line.trim()) return;
                 let command: RpcCommand;
