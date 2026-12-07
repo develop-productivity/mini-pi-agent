@@ -57,7 +57,7 @@ npm run typecheck    # 现在有 wip 类型错误，见 docs/PROGRESS.md
 - **不直接推 `master`。** 每个功能、修复都从 `master` 开分支，推上去提 PR，用户在 GitHub 上合并。
 - 分支名：`feat/<描述>`、`fix/<描述>`、`chore/<描述>`、`docs/<描述>`，描述用英文短横线，例如 `feat/agent-loop`。
 - 提交信息用 Conventional Commits（`feat:`、`fix:`、`refactor:`、`docs:`、`chore:`），说明可以写中文。
-- CI（`.github/workflows/ci.yml`）在 PR 上跑 `npm ci`、`npm run smoke`、`npm run typecheck`。typecheck 目前设了 `continue-on-error`；`docs/PROGRESS.md` 第 8 步完成后删掉这一行。
+- CI（`.github/workflows/ci.yml`）在 PR 上跑 `npm ci`、`npm run smoke`、`npm run typecheck`。typecheck 有错误时 CI 失败。
 - PR 描述写：改了什么、怎么验证的（贴命令和结果）、是否触发了代码审查（见第 5 节）。
 
 ## 5. 设计和审查

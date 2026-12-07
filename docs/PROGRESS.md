@@ -32,7 +32,7 @@
 5. ~~Host 运行模式~~ 已完成（[设计](designs/2026-11-22-host-modes.md)）：interactive、print（text 输出，失败时非 0 退出码）、rpc（prompt / steer / follow_up / abort / clear_queue / get_state / set_model）都已可用；print 的 json 输出未做。
 6. ~~Host 端流式渲染~~ 已完成（renderer 接 `message_update.delta`）。上下文压缩按[设计](designs/2026-11-30-context-compaction.md)分 6 步实现：第 1 步（usage 放到 `AssistantMessage` 上）、第 2 步（token 估算、阈值、`prepareCompaction`）、第 3 步（`serializeConversation`、`generateSummary`）、第 4 步（`Agent.replaceMessages`、`buildContext` 修正、`session.compact()` 和压缩事件、session 事件转发、interactive 的 `/compact`，[审查](reviews/2026-12-06-context-compaction-step4.md)）、第 5 步（每轮结束后按阈值自动压缩、`MINI_PI_CONTEXT_WINDOW`、`createSession({ compaction })`）已完成，由 compaction / session / sdk / host / agent smoke 覆盖；第 6 步（rpc 的 `compact` 命令；压缩期间拒绝 prompt / compact，steer / follow_up 缓存到压缩结束后自动发出；`get_state` 增加 `isCompacting`）已完成，由 rpc smoke 覆盖。上下文压缩全部完成。
 7. 实现 hooks、权限弹窗和 MCP/Skill 工具注册。
-8. 完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。
+8. ~~完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。~~ 已完成：typecheck 出错时 CI 失败。
 
 ### 下一阶段设计焦点
 
