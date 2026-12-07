@@ -26,6 +26,7 @@ import type {
   CompletionRequest,
   CompletionResponse,
   Message,
+  StopReason,
   StreamEvent,
   ToolCall,
 } from "./types.ts";
@@ -152,7 +153,7 @@ function toToolCalls(step: MockStep, index: number): ToolCall[] | undefined {
   }));
 }
 
-function stopReasonFor(step: MockStep, toolCalls?: ToolCall[]): CompletionResponse["stopReason"] {
+function stopReasonFor(step: MockStep, toolCalls?: ToolCall[]): StopReason {
   return step.stopReason ?? (toolCalls?.length ? "tool_use" : "end_turn");
 }
 
@@ -168,7 +169,8 @@ export function createMockApi(options: MockOptions = {}): Api {
   // 未实现：chunkSize 只给流式输出用，现在没有读它的代码
   const chunkSize = Math.max(1, options.chunkSize ?? envNumber("MOCK_CHUNK_SIZE", 5));
 
-  function buildResponse(req: CompletionRequest): CompletionResponse {
+  /** stopReason 一定有值：stream() 的 done 事件要求必填。 */
+  function buildResponse(req: CompletionRequest): CompletionResponse & { stopReason: StopReason } {
     if (looksLikeCompaction(req)) {
       const summary =
         "[mock summary] Earlier turns covered the user's request and the tool "

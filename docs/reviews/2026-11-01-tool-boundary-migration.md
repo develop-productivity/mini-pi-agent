@@ -1,6 +1,6 @@
 # 工具边界迁移 · 代码审查
 
-2026-11-01 · 第 1 轮审查 · 部分问题已裁决，剩余问题待处理
+2026-11-01 · 第 1 轮审查 · 第 1–7 条已裁决，第 8–10 条待定
 
 设计：[2026-11-01-tool-boundary-migration.md](../designs/2026-11-01-tool-boundary-migration.md)。原始 PR #2 已关闭；改动拆成三个本地逻辑提交后，按用户决定直接推送到 `master`。
 
@@ -39,3 +39,12 @@
 - 第 6 条：根 CLI/TUI 脚本由用户本人补回。
 - 第 7 条：用户接受较大的改动范围；后续经确认可以一次实施。
 - 第 8–10 条：建议仍待用户逐条决定。
+
+## 第 1、2、3、5 条的处理（2026-12-07）
+
+决定见 [2026-12-07-review-leftovers.md](../decisions/2026-12-07-review-leftovers.md)。
+
+- 第 1 条：`docs/DESIGN.md` 写明 bash 不受路径约束；防线放到第 7 步的权限确认。
+- 第 2 条：已修复（`assertInSandbox` 两边都 realpath 后再比较，处理不存在的路径和悬空链接），`tools-smoke` 覆盖。
+- 第 3 条：loop 已在每个工具执行前检查 abort；`executeTool` 再加一层检查，`loop-smoke` 覆盖。
+- 第 5 条：留到第 7 步接入 MCP 时处理。

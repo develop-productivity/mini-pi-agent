@@ -82,9 +82,10 @@ export type StreamEvent =
     | { type: "tool_use_start"; index: number; id: string; name: string }
     | { type: "tool_use_delta"; index: number; deltaJson: string }
     | { type: "tool_use_end"; index: number; id: string; name: string; arguments: Record<string, unknown> }
+    /** stopReason 必填：provider 必须说明模型为什么停下，loop 不替它猜。 */
     | { type: "done";
         message: CompletionResponse["message"];
-        stopReason: CompletionResponse["stopReason"];
+        stopReason: StopReason;
         usage?: CompletionResponse["usage"] }
     | { type: "error";
         message: AssistantMessage;

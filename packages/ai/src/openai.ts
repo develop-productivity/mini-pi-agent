@@ -7,8 +7,10 @@ import type {
     Message,
     ToolCall,
     ToolSpec,
+    StopReason,
     StreamEvent,
 } from "./types.ts";
+import { randomUUID } from "node:crypto";
 
 export interface OpenAiConfig {
     name: string;
@@ -51,8 +53,10 @@ export interface OpenAiResponse {
             role: string;
             content: string | null;
             tool_calls?: OpenAiToolCall[];
+            /** 旧版 function calling：只有一个调用，没有 id。 */
+            function_call?: { name: string; arguments: string };
         };
-        finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
+        finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | "function_call" |null;
     }>;
     usage?: {
         prompt_tokens: number;
@@ -103,10 +107,23 @@ function mapStopReason(
             return "max_tokens";
         case "tool_calls":
             return "tool_use";
+        case "function_call":
+            return "tool_use"
         case "content_filter":
             return "stop_sequence";
         default:
-            return "end_turn";
+            // 不认识的值（比如服务端资源不足被截断）不能当成正常结束
+            throw new Error(`unexpected finish_reason: ${String(finishReason)}`);
+    }
+}
+
+/** 流式 tool call 的参数在 finish 时才完整；解析失败说明参数被截断或格式错误，不能当成 {} 去执行。 */
+function parseToolArguments(name: string, partialJson: string): Record<string, unknown> {
+    if (!partialJson) return {};
+    try {
+        return JSON.parse(partialJson) as Record<string, unknown>;
+    } catch {
+        throw new Error(`tool call ${name}: arguments are not valid JSON`);
     }
 }
 
@@ -129,6 +146,14 @@ function mapToolCall(toolCall: OpenAiToolCall): ToolCall {
     };
 }
 
+/**
+ * 旧版 function calling（finish_reason 为 "function_call"）的调用没有 id，但 tool result 要靠 id 对应，
+ * 所以由我们生成一个。旧版一次只有一个调用，也不会和 tool_calls 同时出现。
+ */
+function legacyCallId(): string {
+    return `call_${randomUUID()}`;
+}
+
 function fromOpenAiResponse(response: OpenAiResponse): CompletionResponse {
     const choice = response.choices[0];
     if (!choice) throw new Error("OpenAI response has no choices");
@@ -145,7 +170,9 @@ function fromOpenAiResponse(response: OpenAiResponse): CompletionResponse {
             content: content,
             ...(choice.message.tool_calls?.length
                 ? { toolCalls: choice.message.tool_calls.map(mapToolCall) }
-                : {}),
+                : choice.message.function_call
+                  ? { toolCalls: [mapToolCall({ id: legacyCallId(), type: "function", function: choice.message.function_call })] }
+                  : {}),
             stopReason: mapStopReason(choice.finish_reason),
             ...(usage ? { usage } : {}) 
         },
@@ -218,12 +245,25 @@ export function createOpenAiApi(config: OpenAiConfig): Api {
                 name: string;
                 partialJson: string;
             }>();
-            let stopReason: CompletionResponse["stopReason"] = "end_turn";
+            // 没有默认值：只有收到 finish_reason 才算模型正常结束
+            let stopReason: StopReason | undefined;
             let usage: CompletionResponse["usage"] | undefined;
 
             for await (const sse of iterateSse(res.body, req.signal)) {
                 if (sse.data === "[DONE]") break;
                 const chunk = JSON.parse(sse.data) as any;
+                
+                if(chunk.error) {
+                    let errorMessage: string;
+                    if(typeof(chunk.error) === "string") {
+                        errorMessage =chunk.error 
+                    } else if (typeof(chunk.error.message) === "string"){
+                        errorMessage = chunk.error.message   
+                    } else {
+                        errorMessage = JSON.stringify(chunk.error)
+                    }
+                    throw new Error(`${config.name}: ${errorMessage}`)
+                }
                 // usage 事件(choices 为空,usage 字段独立)
                 if (chunk.usage && (!chunk.choices || chunk.choices.length === 0)) {
                     usage = {
@@ -259,27 +299,40 @@ export function createOpenAiApi(config: OpenAiConfig): Api {
                         }
                     }
                 }
+                // 旧版 function_call：没有 index 和 id，name 只在第一块里，arguments 分块到达。
+                // 当成 index 0 的 tool call 处理，id 由我们生成
+                if (delta.function_call) {
+                    const fcDelta = delta.function_call
+                    let legacy = toolCallsByIndex.get(0)
+                    if (!legacy) {
+                        legacy = {id: legacyCallId(), name: fcDelta.name ?? "", partialJson: ""}
+                        toolCallsByIndex.set(0, legacy)
+                        yield {type: "tool_use_start", index: 0, id: legacy.id, name: legacy.name}
+                    }
+                    if (typeof fcDelta.arguments === "string" && fcDelta.arguments.length > 0) {
+                        legacy.partialJson += fcDelta.arguments
+                        yield {type: "tool_use_delta", index: 0, deltaJson: fcDelta.arguments}
+                    }
+                }
                 // finish_reason
                 if (choice.finish_reason) {
                     stopReason = mapStopReason(choice.finish_reason);   // ← 翻译一次,存翻译后的
                     // finish 把所有累计的tool calls 收尾，parse json + yield too_use_end
                     for (const [idx, tc] of toolCallsByIndex){
-                        let args : Record<string, unknown> = {}
-                        try {
-                            args = tc.partialJson ? JSON.parse(`${tc.partialJson}`) : {}
-                        } catch {}
+                        const args = parseToolArguments(tc.name, tc.partialJson)
                         yield {type: "tool_use_end", index:idx, id:tc.id, name: tc.name, arguments: args}
                     }
                 }
             }
+            // 连接中途断开、代理提前关闭时，SSE 也会“正常”读完；没收到 finish_reason 就是不完整的回复。
+            // 抛出去由 agent loop 记成 error（abort 时记成 aborted）
+            if (stopReason === undefined) {
+                throw new Error(`${config.name}: stream ended before finish_reason (response incomplete)`)
+            }
             // 拼最终的message
             const toolCalls : ToolCall[] = []
             for (const [, tc] of toolCallsByIndex) {
-                let args : Record<string, unknown> = {}
-                try {
-                    args = tc.partialJson ? JSON.parse(`${tc.partialJson}`) : {}
-                } catch {}
-                toolCalls.push({id: tc.id, name: tc.name, arguments: args})
+                toolCalls.push({id: tc.id, name: tc.name, arguments: parseToolArguments(tc.name, tc.partialJson)})
             }
             // yield done
             yield {

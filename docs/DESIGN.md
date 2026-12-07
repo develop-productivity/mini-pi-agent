@@ -106,8 +106,8 @@ mini-pi-agent/
 #### sandbox（工具执行适配层）
 
 保留的核心：
-- 路径约束：所有文件操作限定在 SANDBOX_ROOT 下
-- bash 执行：超时、输出上限、进程树 kill、abort signal
+- 路径约束：所有文件操作限定在 SANDBOX_ROOT 下；先解析符号链接（realpath）再比较，链接到工作区外的路径会被拒绝
+- bash 执行：超时、输出上限、进程树 kill、abort signal。**bash 不受路径约束**：`cwd` 只是起始目录，不是安全边界，命令可以用绝对路径或 `cd ..` 访问工作区外的文件。真正的防线是执行前的权限确认（见 PROGRESS 第 7 步）；系统级隔离（容器、bubblewrap 等）暂不做
 - 权限引擎：allow/deny/ask 三档 + argPattern 正则匹配 + session 内存
 
 #### Host（外部适配层）
@@ -120,7 +120,7 @@ mini-pi-agent/
 
 ```
 内置工具 (coding-agent/tools/builtin.ts)
-    ├── bash        → sandbox/bash.ts（带安全约束）
+    ├── bash        → sandbox/bash.ts（超时、输出上限；不受路径约束）
     ├── read_file   → sandbox/path.ts（路径约束）
     ├── write_file  → sandbox/path.ts（路径约束）
     └── edit_file   → sandbox/path.ts（路径约束）

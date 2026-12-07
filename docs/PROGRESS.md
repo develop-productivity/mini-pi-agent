@@ -49,7 +49,11 @@
 
 ### 已知问题
 
-- 流式生命周期审查第 3–6 条待用户决定（重复 start、done 缺 stopReason、OpenAI `[DONE]` 无 finish_reason、测试缺口）。
+- OpenAI translator 的 `parseToolArguments` 只保证是合法 JSON，不保证是对象（`null`、`[]` 会原样传下去，由 executor 的参数校验拦截）。
+- `assertInSandbox` 的两种报错和以前不同：工作区根目录不存在时抛 `ENOENT`，链接成环时抛 `ELOOP`（不是 `escapes sandbox`）；都会拒绝操作。
+- tools-smoke 用 `symlinkSync` 建链接，Windows 上没有权限时会报 EPERM；CI 加 Windows 时需要处理。
+- 路径检查和实际读写之间有时间差（TOCTOU）：检查之后链接被替换，仍可能写到工作区外；彻底解决要靠系统级隔离。
+- bash 不受路径约束（工具边界审查第 1 条），等第 7 步的权限确认。
 
 ### 待后续完成
 
@@ -57,7 +61,7 @@
 
 ### 审查遗留
 
-- 第 1、2、3、5 条必须修问题延期到下一次代码改动。
+- 工具边界审查第 1、2、3、5 条已裁决，见[决定](decisions/2026-12-07-review-leftovers.md)；第 5 条（MCP 命令不存在时崩溃）随第 7 步接入 MCP 处理。
 - 根 CLI/TUI 脚本由用户本人补回。
 - 第 8–10 条建议仍待决定。
 

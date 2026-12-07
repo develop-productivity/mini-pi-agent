@@ -6,7 +6,7 @@
         ".": "./src/index.ts"
     },
     "scripts": {
-        "smoke": "tsx test/mock-smoke.ts"
+        "smoke": "tsx test/mock-smoke.ts && tsx test/openai-smoke.ts"
     },
     "dependencies": {
         "typebox": "^1.3.30"

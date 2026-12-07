@@ -103,6 +103,8 @@ export async function streamAssistantResponse(
             if (request.signal?.aborted) break;
             switch (event.type) {
                 case "start":
+                    // 只认第一次 start（或在任何增量之前的 start）：重复的 start 不能把已累积的内容换掉
+                    if (started) break;
                     partial = event.message;
                     await ensureStarted(partial);
                     break;

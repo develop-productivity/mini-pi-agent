@@ -49,6 +49,13 @@ const unknown = await executeTool(
 );
 assert.match(unknown, /unknown tool/);
 
+// 已经中止的 signal：不执行工具（工具边界审查第 3 条）
+const abortedController = new AbortController();
+abortedController.abort();
+const skippedResult = await executeTool(registry, "echo", { text: "x" }, { signal: abortedController.signal });
+assert.equal(skippedResult, "ERROR: Operation aborted");
+assert.equal(executions, 1);
+
 const listenerErrors: unknown[] = [];
 const bus = new AgentEventBus((error) => listenerErrors.push(error));
 bus.subscribe(() => {
@@ -480,6 +487,61 @@ const echoCall = { id: "call-1", name: "echo", arguments: { text: "hi" } };
     assertNoDanglingToolCalls(sent);
     // 历史不改：补的结果只出现在请求里
     assert.equal(agent.state.messages.filter((m) => m.role === "tool").length, 1);
+}
+
+// ---- 流式生命周期审查第 3、6 条和第 2 轮的延后项 ----
+
+{
+    // 第 3 条：重复的 start 不能把已经累积的文字退回去，message_start 也只发一次
+    const agent = createStreamAgent(async function* () {
+        yield { type: "start", message: { role: "assistant", content: "" } };
+        yield { type: "text_delta", delta: "hello" };
+        yield { type: "start", message: { role: "assistant", content: "" } };
+        yield { type: "text_delta", delta: " world" };
+        yield { type: "done", message: { role: "assistant", content: "hello world" }, stopReason: "end_turn" };
+    });
+    const updates: string[] = [];
+    let assistantStarts = 0;
+    agent.subscribe((event) => {
+        if (event.type === "message_update") updates.push(event.message.content);
+        if (event.type === "message_start" && event.message.role === "assistant") assistantStarts += 1;
+    });
+    await agent.prompt("hello");
+    assert.deepEqual(updates, ["hello", "hello world"]);
+    assert.equal(assistantStarts, 1);
+}
+
+{
+    // 流结束后的 abort 复核：done 已经收到、流还没结束时 abort，结果记为 aborted，不执行工具
+    const before = executions;
+    const agent = createStreamAgent(async function* (a) {
+        yield { type: "done", message: { role: "assistant", content: "", toolCalls: [echoCall] }, stopReason: "tool_use" };
+        a.abort();
+    });
+    await agent.prompt("hello");
+    const last = agent.state.messages.at(-1);
+    assert.equal(last?.role === "assistant" ? last.stopReason : undefined, "aborted");
+    assert.equal(last?.role === "assistant" ? last.toolCalls : "n/a", undefined);
+    assert.equal(executions, before);
+    assertNoDanglingToolCalls(agent.state.messages);
+}
+
+{
+    // 中途 abort 后被跳过的工具：只补结果，不发 tool_execution_* 事件
+    const twoCalls: MockStep = {
+        text: "Calling twice.",
+        toolCalls: [
+            { name: "echo", arguments: { text: "first" } },
+            { name: "echo", arguments: { text: "second" } },
+        ],
+    };
+    const agent = createAgent([twoCalls, { text: "should not be reached" }], (a) => a.abort());
+    const toolEvents: string[] = [];
+    agent.subscribe((event) => {
+        if (event.type.startsWith("tool_execution_")) toolEvents.push(event.type);
+    });
+    await agent.prompt("hello");
+    assert.deepEqual(toolEvents, ["tool_execution_start", "tool_execution_end"], "只有第一个工具发了执行事件");
 }
 
 // ---- replaceMessages：运行中调用抛错；存的是拷贝，和调用方的数组互不影响 ----

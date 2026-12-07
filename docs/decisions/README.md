@@ -26,3 +26,4 @@
 | 11-25 | [写作流程：用户先写一版，AI 检查和提示](2026-11-25-write-first-workflow.md) | 生效 |
 | 11-29 | [rpc 的 abort 不清空队列](2026-11-29-rpc-abort-keeps-queue.md) | 生效 |
 | 12-06 | [session 转发 Agent 事件，对外只有一种监听器](2026-12-06-session-event-forwarding.md) | 生效 |
+| 12-07 | [遗留审查问题的处理（流式 3–6、工具边界 1/2/3/5）](2026-12-07-review-leftovers.md) | 生效 |

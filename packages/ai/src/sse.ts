@@ -61,6 +61,8 @@ export async function* iterateSse(
                     // 没法识别,丢弃
                 }
             }
+            // 流已读完、最后的事件也切完了：退出。否则 read() 会一直返回 done，循环永远不停
+            if (done) return;
         }
     } finally {
         reader.releaseLock();       // ← 无论怎么退出,都要放锁

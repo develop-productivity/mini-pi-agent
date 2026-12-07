@@ -150,7 +150,7 @@ function fakeStream(final: AssistantMessage, type: "done" | "error" = "done") {
         requests.push(request);
         yield { type: "start", message: { role: "assistant", content: "" } };
         if (type === "done") {
-            yield { type: "done", message: final, stopReason: final.stopReason };
+            yield { type: "done", message: final, stopReason: final.stopReason ?? "end_turn" };
         } else {
             yield { type: "error", message: final, stopReason: final.stopReason === "aborted" ? "aborted" : "error" };
         }

@@ -43,6 +43,8 @@ export async function executeTool(
 ): Promise<string> {
     const tool = registry.get(name);
     if (!tool) return `ERROR: unknown tool: ${name}`;
+    // 保险：已经中止就不执行。loop 自己也会在每个工具前检查，这里防的是绕过 loop 直接调用的情况
+    if (context.signal.aborted) return "ERROR: Operation aborted";
 
     try {
         const validation = validateArgs(tool, rawArgs);

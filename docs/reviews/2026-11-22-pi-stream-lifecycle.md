@@ -1,6 +1,6 @@
 # pi 风格流式生命周期 · 代码审查
 
-2026-11-22 · 第 1 轮审查 · 第 1、2 条已修复（2026-11-24），第 3–6 条待定
+2026-11-22 · 第 1 轮审查 · 第 1、2 条已修复（2026-11-24），第 3–6 条已修复（2026-12-07）
 
 设计：[2026-11-22-pi-stream-lifecycle.md](../designs/2026-11-22-pi-stream-lifecycle.md)。
 
@@ -78,3 +78,12 @@
 
 三轮审查结束，无遗留「必须修」。
 
+
+## 第 3–6 条的处理（2026-12-07）
+
+决定见 [2026-12-07-review-leftovers.md](../decisions/2026-12-07-review-leftovers.md)。
+
+- 第 3 条：`streamAssistantResponse` 只认第一次 `start`（`packages/agent/src/core/agent-loop.ts`）。
+- 第 4 条：`StreamEvent` 的 `done.stopReason` 改为必填（`packages/ai/src/types.ts`），mock 的类型随之收紧。
+- 第 5 条：OpenAI 流没有 finish_reason 就结束时抛错；tool 参数 JSON 解析失败、不认识的 finish_reason 也抛错（`packages/ai/src/openai.ts`）。审查后又补了两项：旧版 function calling 解析成 tool call；chunk 带 `error` 时报出其中的真实错误信息（见 [2026-12-07 审查](2026-12-07-review-leftovers.md)）。顺带修了 `sse.ts`：读到流结束后没有退出循环，流不以 `[DONE]` 结尾时会一直空转。
+- 第 6 条：新增 `packages/ai/test/openai-smoke.ts`（假 fetch 喂 SSE）；`loop-smoke` 补重复 start、流结束后 abort 复核、跳过的工具不发执行事件。每一处修复都做了反向验证（去掉修复，对应测试失败；sse 的修复去掉后测试卡住超时）。
