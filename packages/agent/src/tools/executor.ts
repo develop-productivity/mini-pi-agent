@@ -41,16 +41,47 @@ export async function executeTool(
     rawArgs: Record<string, unknown>,
     context: ToolContext,
 ): Promise<string> {
-    const tool = registry.get(name);
-    if (!tool) return `ERROR: unknown tool: ${name}`;
-    // 保险：已经中止就不执行。loop 自己也会在每个工具前检查，这里防的是绕过 loop 直接调用的情况
-    if (context.signal.aborted) return "ERROR: Operation aborted";
+    const prepared = prepareToolCall(registry, name, rawArgs)
+    if(prepared.ok) {
+        return await runPreparedTool(prepared.tool, prepared.args, context)
+    } else {
+        return prepared.error
+    }
 
+}
+
+/** 找工具、校验参数的结果；失败时 error 已经是 ERROR 文本。 */
+export type PreparedToolCallResult =
+    | { ok: true; tool: AgentTool; args: Record<string, unknown> } 
+    | { ok: false; error: string }
+
+export function prepareToolCall(
+    registry: ToolRegistry,
+    name: string,
+    rawArgs: Record<string, unknown>,
+   ): PreparedToolCallResult {
+    const tool = registry.get(name)
+    if (!tool)
+        return { ok: false, error: `ERROR: unknown tool: ${name}` }
+    const validation = validateArgs(tool, rawArgs);
+    if (!validation.ok) 
+        return { ok: false, error: `ERROR: ${validation.msg}` }
+    
+    return { ok: true, tool, args: validation.args }
+    
+}
+
+export async function runPreparedTool(
+    tool: AgentTool,
+    args: Record<string, unknown>,
+    context: ToolContext,
+): Promise<string> {
+    // 保险：已经中止就不执行。loop 自己也会检查，这里防的是绕过 loop 直接调用的情况
+    if (context.signal.aborted) return "ERROR: Operation aborted";
     try {
-        const validation = validateArgs(tool, rawArgs);
-        if (!validation.ok) return `ERROR: ${validation.msg}`;
-        return await tool.execute(validation.args as never, context);
+        return await tool.execute(args as never, context);
     } catch (error) {
         return `ERROR: ${error instanceof Error ? error.message : String(error)}`;
     }
 }
+

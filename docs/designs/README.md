@@ -11,3 +11,4 @@
 | 11-22 | [参考 pi 的流式生命周期](2026-11-22-pi-stream-lifecycle.md) | 部分实现，待决策项见审查记录 |
 | 11-22 | [Host 运行模式：interactive / print / rpc](2026-11-22-host-modes.md) | 骨架已建，TODO 待用户实现 |
 | 11-30 | [上下文压缩](2026-11-30-context-compaction.md) | 用户已确认，已完成 |
+| 12-08 | [工具调用前后的 hook](2026-12-08-tool-call-hooks.md) | 用户已确认，第 1 步（agent 层）已完成 |

@@ -6,7 +6,15 @@ import {
     type AgentListenerErrorHandler,
 } from "./event.ts";
 import { createToolRegistry, type ToolRegistry } from "../tools/registry.ts";
-import type { AgentTool, StreamFn, AgentLoopConfig, AgentLoopContext, AgentState } from "./types.ts";
+import type { 
+    AgentTool, 
+    StreamFn, 
+    AgentLoopConfig, 
+    AgentLoopContext, 
+    AgentState, 
+    BeforeToolCallHook, 
+    AfterToolCallHook,
+} from "./types.ts";
 import { runAgentLoop, type AgentEventSink} from "./agent-loop.ts";
 
 
@@ -55,6 +63,8 @@ export interface AgentOptions {
     onListenerError?: AgentListenerErrorHandler;
     initialState: AgentInitialState
     onLifecycleEvent?: AgentLifecycleHandler;
+    beforeToolCall?: BeforeToolCallHook;
+    afterToolCall?: AfterToolCallHook
 }
 
 
@@ -84,10 +94,12 @@ export class Agent {
     private readonly followUpQueue: PendingMessageQueue;
     private readonly eventBus: AgentEventBus;
     private readonly toolRegistry: ToolRegistry;
-    private readonly streamFn: StreamFn
+    private readonly streamFn: StreamFn;
     private activeRun?: ActiveRun;
     private _state: MutableAgentState;
-    private lifecycleSink?: AgentLifecycleHandler
+    private lifecycleSink?: AgentLifecycleHandler;
+    private readonly beforeToolCall?: BeforeToolCallHook;
+    private readonly afterToolCall?: AfterToolCallHook;
 
     constructor(
         options:AgentOptions
@@ -99,7 +111,9 @@ export class Agent {
         this.steeringQueue = new PendingMessageQueue("one-at-a-time");
         this.followUpQueue = new PendingMessageQueue("all");
         this._state = createMutableAgentState(options.initialState);
-        this.lifecycleSink = options.onLifecycleEvent
+        this.lifecycleSink = options.onLifecycleEvent;
+        this.beforeToolCall = options.beforeToolCall;
+        this.afterToolCall = options.afterToolCall;
     }
 
     steer(text: string): void {
@@ -174,6 +188,8 @@ export class Agent {
             streamFn: this.streamFn,
             getSteeringMessages: async () => this.steeringQueue.drain(),
             getFollowUpMessages: async () => this.followUpQueue.drain(),
+            beforeToolCall: this.beforeToolCall,
+            afterToolCall: this.afterToolCall
         }
     }
     private createContextSnapshot(): AgentLoopContext {

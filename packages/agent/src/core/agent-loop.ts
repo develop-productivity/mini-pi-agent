@@ -13,9 +13,9 @@ import type {
     ToolCall,
 } from "@mini-pi/ai";
 
-import type { StreamFn, AgentLoopConfig, AgentLoopContext } from "./types.ts";
+import type { StreamFn, AgentLoopConfig, AgentLoopContext, BeforeToolCallResult, ToolCallInfo, ToolContext } from "./types.ts";
 import type { AgentEvent } from "./event.ts";
-import { executeTool } from "../tools/executor.ts";
+import { prepareToolCall, runPreparedTool } from "../tools/executor.ts";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
@@ -180,6 +180,44 @@ async function appendMessage(
     messages.push(message);
 }
 
+/**
+ * 第 3–6 步：校验参数 → before hook → 复查 abort → 执行。
+ * 任何一步失败都直接返回 ERROR 文本，由调用方统一交给 after hook。
+ * 返回 args：校验成功时是校验后的参数，失败时是模型给的原始参数（after hook 需要它）。
+ */
+async function runToolWithBeforeHook(
+    config: AgentLoopConfig,
+    tc: ToolCall,
+    context: ToolContext,
+): Promise<{ result: string; args: Record<string, unknown> }> {
+    // 第 3 步：prepareToolCall。失败 → return { result: 错误文本, args: tc.arguments }
+    const prepared = prepareToolCall(config.toolRegistry, tc.name, tc.arguments)
+    if (!prepared.ok) return { result: prepared.error, args: tc.arguments }
+
+    const info: ToolCallInfo = {
+        toolCallId: tc.id,
+        toolName: tc.name,
+        args: prepared.args
+    };
+    // 第 4 步：before hook。抛错当成拦截（fail closed）：权限检查出错时放行不安全
+    let beforeResult: BeforeToolCallResult | undefined
+    try{
+        beforeResult = await config.beforeToolCall?.(info, context.signal)
+    } catch(error) {
+        return {result: `ERROR: beforeToolCall failed: ${error instanceof Error ? error.message: String(error)}`, args:prepared.args}
+    }
+    if (beforeResult?.block) {
+        return {result: `ERROR: Blocked: ${beforeResult.reason ?? "tool call was blocked"}`, args: prepared.args}
+    }
+    // 第 5 步：等 hook 的时候（比如等用户确认）可能被 abort，执行前再查一次
+    if(context.signal.aborted){
+        return {result:"ERROR: Operation aborted", args: prepared.args}
+    }
+    // 第 6 步：执行
+    return { result: await runPreparedTool(prepared.tool, prepared.args, context), args: prepared.args };
+}
+
+
 function toToolSpecs(context: AgentLoopContext): ToolSpec[] {
     // 只把模型需要看的字段发出去，execute 留在本地。
     return context.tools.map(({ name, description, parameters }) => ({
@@ -309,18 +347,35 @@ async function agentLoop(
                     toolName: tc.name,
                     args: tc.arguments,
                 });
-                // executeTool 已经把未知工具、参数错误和执行异常都转成了 "ERROR: ..." 文本。
-                const result = await executeTool(agentLoopConfig.toolRegistry, tc.name, tc.arguments, {
-                    signal,
-                    onProgress: (chunk) =>
+                const toolContext: ToolContext = { signal, onProgress: (chunk) =>
                         emit({
                             type: "tool_execution_update",
                             toolCallId: tc.id,
                             toolName: tc.name,
                             partialResult: chunk,
-                        }),
-                });
-                const isError = result.startsWith("ERROR:");
+                        }), };
+                const run = await runToolWithBeforeHook(agentLoopConfig, tc, toolContext);
+                let result = run.result;
+                let isError = result.startsWith("ERROR:");
+                // ── 第 7 步：after hook ──────────────────────────
+                const toolCallInfo: ToolCallInfo = {
+                    toolCallId: tc.id,
+                    toolName: tc.name,
+                    args: run.args,               // 和 before hook 看到的一样：校验、转换后的参数
+                };
+                // 前几步失败（参数错误、被拦截、被中止）也经过 after hook：审计类的 hook 需要看到所有结果
+                try {
+                    const afterResult = await agentLoopConfig.afterToolCall?.(
+                        { ...toolCallInfo, result, isError },
+                        signal,
+                    );
+                    result = afterResult?.result ?? result;     // hook 没返回这个字段 → 保持原值
+                    isError = afterResult?.isError ?? isError;
+                } catch (error) {
+                    // 不保留原结果：after hook 可能本来要脱敏、截断，原样发出去会漏掉
+                    result = `ERROR: afterToolCall failed: ${error instanceof Error ? error.message: String(error)}`
+                    isError = true
+                }
                 await emit({
                     type: "tool_execution_end",
                     toolCallId: tc.id,

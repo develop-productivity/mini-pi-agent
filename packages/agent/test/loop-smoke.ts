@@ -8,6 +8,9 @@ import {
     defineTool,
     executeTool,
     type AgentEvent,
+    type AfterToolCallHook,
+    type BeforeToolCallHook,
+    type ToolCallInfo,
 } from "../src/index.ts";
 
 let executions = 0;
@@ -542,6 +545,155 @@ const echoCall = { id: "call-1", name: "echo", arguments: { text: "hi" } };
     });
     await agent.prompt("hello");
     assert.deepEqual(toolEvents, ["tool_execution_start", "tool_execution_end"], "只有第一个工具发了执行事件");
+}
+
+// ---- 工具调用前后的 hook（设计 2026-12-08-tool-call-hooks） ----
+
+/** 一轮调用 echo、下一轮给出最终回复；记录 hook 看到的调用和工具事件。 */
+function createHookAgent(hooks: {
+    before?: (call: ToolCallInfo, agent: Agent) => ReturnType<BeforeToolCallHook>;
+    after?: AfterToolCallHook;
+    args?: Record<string, unknown>;
+}) {
+    const api = createMockApi({
+        script: [{ text: "", toolCalls: [{ name: "echo", arguments: hooks.args ?? { text: "hi" } }] }, { text: "done" }],
+    });
+    const seen: { before: ToolCallInfo[]; after: Array<ToolCallInfo & { result: string; isError: boolean }> } = {
+        before: [],
+        after: [],
+    };
+    const agent: Agent = new Agent({
+        streamFn: (request) => api.stream(request),
+        tools: [echoTool],
+        initialState: { model: "mock" },
+        ...(hooks.before
+            ? {
+                  beforeToolCall: async (call: ToolCallInfo) => {
+                      seen.before.push(call);
+                      return hooks.before?.(call, agent);
+                  },
+              }
+            : {}),
+        afterToolCall: async (call, signal) => {
+            seen.after.push(call);
+            return hooks.after?.(call, signal);
+        },
+    });
+    const toolEvents: AgentEvent[] = [];
+    agent.subscribe((event) => {
+        if (event.type === "tool_execution_start" || event.type === "tool_execution_end") toolEvents.push(event);
+    });
+    const toolResult = () => agent.state.messages.find((m) => m.role === "tool");
+    return { agent, seen, toolEvents, toolResult };
+}
+
+{
+    // 放行：before 返回 undefined，工具照常执行；两个 hook 看到的是同一份校验后的参数
+    const before = executions;
+    const { agent, seen, toolResult } = createHookAgent({ before: async () => undefined });
+    await agent.prompt("hello");
+    assert.equal(executions, before + 1);
+    assert.equal(toolResult()?.content, "hi");
+    assert.deepEqual(seen.before.map((c) => c.args), [{ text: "hi" }]);
+    assert.equal(seen.before[0]?.toolName, "echo");
+    assert.ok(seen.before[0]?.toolCallId);
+    assert.deepEqual(seen.after.map((c) => [c.args, c.result, c.isError]), [[{ text: "hi" }, "hi", false]]);
+}
+
+{
+    // hook 拿到的是校验、转换后的参数：模型给的数字 5 会被转成字符串 "5"
+    const { agent, seen } = createHookAgent({ before: async () => undefined, args: { text: 5 } });
+    await agent.prompt("hello");
+    assert.deepEqual(seen.before[0]?.args, { text: "5" });
+    assert.deepEqual(seen.after[0]?.args, { text: "5" }, "after 和 before 看到的参数一致");
+}
+
+{
+    // 拦截：不执行；结果带原因；被拦截的调用照常有 start / end 事件；after hook 也看到了这个结果
+    const before = executions;
+    const { agent, seen, toolEvents, toolResult } = createHookAgent({ before: async () => ({ block: true, reason: "denied by user" }) });
+    await agent.prompt("hello");
+    assert.equal(executions, before, "被拦截的工具不能执行");
+    assert.equal(toolResult()?.content, "ERROR: Blocked: denied by user");
+    assert.equal(toolResult()?.role === "tool" ? toolResult()?.isError : undefined, true);
+    assert.deepEqual(toolEvents.map((e) => e.type), ["tool_execution_start", "tool_execution_end"]);
+    const end = toolEvents[1];
+    assert.equal(end?.type === "tool_execution_end" ? end.isError : undefined, true);
+    assert.deepEqual(seen.after.map((c) => [c.result, c.isError]), [["ERROR: Blocked: denied by user", true]]);
+}
+
+{
+    // 拦截但没给原因：用默认说明，不留空
+    const { agent, toolResult } = createHookAgent({ before: async () => ({ block: true }) });
+    await agent.prompt("hello");
+    assert.equal(toolResult()?.content, "ERROR: Blocked: tool call was blocked");
+}
+
+{
+    // before 抛错：当成拦截（fail closed），不执行
+    const before = executions;
+    const { agent, toolResult } = createHookAgent({
+        before: async () => {
+            throw new Error("policy crashed");
+        },
+    });
+    await agent.prompt("hello");
+    assert.equal(executions, before);
+    assert.equal(toolResult()?.content, "ERROR: beforeToolCall failed: policy crashed");
+}
+
+{
+    // 等 before hook 的时候被 abort（比如等用户确认时按了 Ctrl+C）：hook 放行了也不执行
+    const before = executions;
+    const { agent, toolResult } = createHookAgent({
+        before: async (_call, a) => {
+            a.abort();
+            return undefined;
+        },
+    });
+    await agent.prompt("hello");
+    assert.equal(executions, before);
+    assert.equal(toolResult()?.content, "ERROR: Operation aborted");
+}
+
+{
+    // 参数校验失败：不调 before（没有合法参数可确认），但调 after，after 看到的是模型给的原始参数
+    const { agent, seen, toolResult } = createHookAgent({ before: async () => undefined, args: {} });
+    await agent.prompt("hello");
+    assert.equal(seen.before.length, 0);
+    assert.match(toolResult()?.content ?? "", /^ERROR: Validation failed/);
+    assert.deepEqual(seen.after[0]?.args, {});
+    assert.equal(seen.after[0]?.isError, true);
+}
+
+{
+    // after 只返回 result：result 被覆盖，isError 保持原值；事件和消息用的都是覆盖后的结果
+    const { agent, toolEvents, toolResult } = createHookAgent({ after: async ({ result }) => ({ result: `[audited] ${result}` }) });
+    await agent.prompt("hello");
+    assert.equal(toolResult()?.content, "[audited] hi");
+    assert.equal(toolResult()?.role === "tool" ? toolResult()?.isError : undefined, false);
+    const end = toolEvents[1];
+    assert.equal(end?.type === "tool_execution_end" ? end.result : undefined, "[audited] hi");
+}
+
+{
+    // after 只返回 isError：把成功改成失败
+    const { agent, toolResult } = createHookAgent({ after: async () => ({ isError: true }) });
+    await agent.prompt("hello");
+    assert.equal(toolResult()?.content, "hi");
+    assert.equal(toolResult()?.role === "tool" ? toolResult()?.isError : undefined, true);
+}
+
+{
+    // after 抛错：结果换成错误，不把原结果发出去
+    const { agent, toolResult } = createHookAgent({
+        after: async () => {
+            throw new Error("redaction failed");
+        },
+    });
+    await agent.prompt("hello");
+    assert.equal(toolResult()?.content, "ERROR: afterToolCall failed: redaction failed");
+    assert.equal(toolResult()?.role === "tool" ? toolResult()?.isError : undefined, true);
 }
 
 // ---- replaceMessages：运行中调用抛错；存的是拷贝，和调用方的数组互不影响 ----

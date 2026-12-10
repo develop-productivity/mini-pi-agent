@@ -27,6 +27,8 @@ export interface AgentLoopConfig {
     toolRegistry: ToolRegistry;
     getSteeringMessages?: () => Promise<Message[]>;
     getFollowUpMessages?: () => Promise<Message[]>;
+    beforeToolCall?: BeforeToolCallHook,
+    afterToolCall?: AfterToolCallHook;
 }
 
 /** Agent 对外的只读状态快照，由 processEvents 根据事件维护。 */
@@ -54,5 +56,32 @@ export interface NextTurnUpdate {
     model?: string;
     // messages?: Message[];   ← 等做上下文压缩时再加
 }
+
+/** 交给 hook 的工具调用信息。args 是校验并转换过的参数。 */
+export interface ToolCallInfo {
+    toolCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+}
+
+/** 返回 { block: true } 就不执行；reason 写进 tool result 发给模型。不返回（undefined）表示放行。 */
+export interface BeforeToolCallResult {
+    block?: boolean;
+    reason?: string;
+}
+export type BeforeToolCallHook = (call: ToolCallInfo, signal: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
+
+/** 返回的字段覆盖原结果，没返回的字段保持不变。不返回表示不改。 */
+export interface AfterToolCallResult {
+    result?: string;
+    isError?: boolean;
+}
+export type AfterToolCallHook = (
+    call: ToolCallInfo & { result: string; isError: boolean },
+    signal: AbortSignal,
+) => Promise<AfterToolCallResult | undefined>;
+
+
 // AgentLoopConfig 里加：
 // prepareNextTurn?: (signal: AbortSignal) => Promise<NextTurnUpdate | undefined>;
+
