@@ -204,6 +204,8 @@ async function runToolWithBeforeHook(
     try{
         beforeResult = await config.beforeToolCall?.(info, context.signal)
     } catch(error) {
+        // 响应 abort 的 hook 通常会 reject 一个 AbortError：统一成和第 5 步一样的说法
+        if (context.signal.aborted) return {result: "ERROR: Operation aborted", args: prepared.args}
         return {result: `ERROR: beforeToolCall failed: ${error instanceof Error ? error.message: String(error)}`, args:prepared.args}
     }
     if (beforeResult?.block) {

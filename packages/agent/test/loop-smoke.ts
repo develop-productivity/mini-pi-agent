@@ -696,6 +696,50 @@ function createHookAgent(hooks: {
     assert.equal(toolResult()?.role === "tool" ? toolResult()?.isError : undefined, true);
 }
 
+{
+    // 响应 abort 的 before hook：等待时被中止、reject AbortError → 结果和第 5 步一样是 Operation aborted
+    const before = executions;
+    const { agent, toolResult } = createHookAgent({
+        before: (_call, a) =>
+            new Promise((_resolve, reject) => {
+                setTimeout(() => {
+                    a.abort();
+                    reject(new DOMException("This operation was aborted", "AbortError"));
+                }, 0);
+            }),
+    });
+    await agent.prompt("hello");
+    assert.equal(executions, before);
+    assert.equal(toolResult()?.content, "ERROR: Operation aborted");
+}
+
+{
+    // 参数校验本身抛错（schema 里有 JS 不认的正则）：转成 ERROR 结果，事件成对，不打断整轮
+    const badTool = defineTool({
+        name: "bad",
+        description: "Tool with an invalid schema pattern",
+        parameters: Type.Object({ text: Type.String({ pattern: "(" }) }),
+        execute: async () => "should not run",
+    });
+    const api = createMockApi({ script: [{ text: "", toolCalls: [{ name: "bad", arguments: { text: "x" } }] }, { text: "done" }] });
+    const agent = new Agent({ streamFn: (request) => api.stream(request), tools: [badTool], initialState: { model: "mock" } });
+    const types: string[] = [];
+    agent.subscribe((event) => {
+        if (event.type === "tool_execution_start" || event.type === "tool_execution_end") types.push(event.type);
+    });
+    await agent.prompt("hello");
+    assert.deepEqual(types, ["tool_execution_start", "tool_execution_end"]);
+    const tool = agent.state.messages.find((m) => m.role === "tool");
+    assert.match(tool?.content ?? "", /^ERROR: .*regular expression/i);
+    assert.equal(agent.state.messages.at(-1)?.content, "done", "这一轮照常结束");
+    assertNoDanglingToolCalls(agent.state.messages);
+    // 直接调 executeTool 也一样
+    assert.match(
+        await executeTool(createToolRegistry([badTool]), "bad", { text: "x" }, { signal: new AbortController().signal }),
+        /^ERROR: /,
+    );
+}
+
 // ---- replaceMessages：运行中调用抛错；存的是拷贝，和调用方的数组互不影响 ----
 {
     let release!: () => void;

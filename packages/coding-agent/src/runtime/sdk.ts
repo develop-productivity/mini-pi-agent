@@ -3,6 +3,7 @@ import { type ApiConfig, createApi } from "@mini-pi/ai"
 import { CodingAgentSession, createCodingAgentSession, type CodingAgentSessionOptions} from "./coding-agent-session.ts"
 import { createBuiltinTools } from "../tools/builtin.ts"
 import type { SessionListenerErrorHandler } from "./types.ts"
+import { type ToolHooks } from "./tool-hooks.ts"
 import { resolveCompactionSettings, type CompactionSettings } from "../compaction/index.ts"
 
 export interface CreateSessionOptions {
@@ -14,6 +15,7 @@ export interface CreateSessionOptions {
     sessionPath: string;        // 必填：SDK 不决定文件写在哪（父目录不存在时由 SessionStorage 创建）
     onListenerError?: SessionListenerErrorHandler; // 可选：监听器抛错时的回调（session 的所有事件，含 AgentEvent）
     compaction?: Partial<CompactionSettings>; // 可选：压缩设置，没给的字段用默认值（窗口小时按比例缩小），见 resolveCompactionSettings
+    toolHooks?: ToolHooks[]
 }
 
 export interface CreateSessionResult {
@@ -48,6 +50,7 @@ export async function createSession(options: CreateSessionOptions): Promise<Crea
         onListenerError: options.onListenerError,
         // 补全默认值并检查取值；值为 undefined 的键当作没给，写错直接抛错
         compactionSettings: resolveCompactionSettings(options.compaction),
+        toolHooks: options.toolHooks
     }
     return {
         session: await createCodingAgentSession(agentOptions, codingAgentSessionOptions)

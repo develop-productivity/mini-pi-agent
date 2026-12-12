@@ -12,3 +12,4 @@ export * from "./runtime/sdk.ts";
 export type { CodingAgentSession } from "./runtime/coding-agent-session.ts";
 export type { AgentSessionEvent, SessionEventListener, SessionListenerErrorHandler } from "./runtime/types.ts";
 export type { CompactionSettings, CompactionResult } from "./compaction/index.ts";
+export * from "./runtime/tool-hooks.ts"

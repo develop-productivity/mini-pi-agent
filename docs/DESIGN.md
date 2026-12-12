@@ -65,17 +65,17 @@ mini-pi-agent/
 │   │       ├── registry.ts       # 实例级 ToolRegistry
 │   │       └── executor.ts       # 参数校验 + 统一执行入口
 │   └── coding-agent/src/         # @mini-pi/coding-agent
-│       ├── runtime/              # CodingAgentSession + sdk.ts（createSession，对外唯一组装入口）
+│       ├── runtime/              # CodingAgentSession + sdk.ts（createSession，对外唯一组装入口）+ tool-hooks.ts（工具 hook 的组合）
 │       ├── host/                 # args / bootstrap / renderer / cli（入口分发）/ modes（interactive、print、rpc）；TUI 待实现
 │       ├── tools/builtin.ts      # bash / read_file / write_file / edit_file
 │       ├── session/              # append-only JSONL + buildContext
-│       ├── hooks/                # 简化版 hooks（待实现）
-│       ├── sandbox/              # path.ts / bash.ts / permissions.ts
+│       ├── permissions/          # 权限确认插件（规划中，默认不装）
+│       ├── sandbox/              # path.ts / bash.ts
 │       └── mcp/                  # client / loader / adapter
 ├── demo/                         # 单文件 demo，不依赖任何包
 ├── packages/*/test/              # 包内 smoke
 ├── scripts/smoke.ts              # 跨包冒烟测试
-├── .mcp.json / .permission.json  # 可选配置
+├── .mcp.json                     # 可选配置
 ├── .env.example
 ├── package.json                  # workspaces
 └── tsconfig.json
@@ -107,14 +107,14 @@ mini-pi-agent/
 
 保留的核心：
 - 路径约束：所有文件操作限定在 SANDBOX_ROOT 下；先解析符号链接（realpath）再比较，链接到工作区外的路径会被拒绝
-- bash 执行：超时、输出上限、进程树 kill、abort signal。**bash 不受路径约束**：`cwd` 只是起始目录，不是安全边界，命令可以用绝对路径或 `cd ..` 访问工作区外的文件。真正的防线是执行前的权限确认（见 PROGRESS 第 7 步）；系统级隔离（容器、bubblewrap 等）暂不做
-- 权限引擎：allow/deny/ask 三档 + argPattern 正则匹配 + session 内存
+- bash 执行：超时、输出上限、进程树 kill、abort signal。**bash 不受路径约束**：`cwd` 只是起始目录，不是安全边界，命令可以用绝对路径或 `cd ..` 访问工作区外的文件。需要隔离时，把整个 agent 放进容器或沙箱运行（参考 pi）；权限确认只是防误操作的安全网，不是安全边界
+- 权限确认不在核心：作为插件提供（`ToolHooks` + `ctx.ui`），默认不装，见[决定](decisions/2026-12-12-core-scope-like-pi.md)
 
 #### Host（外部适配层）
 
 保留的核心：
-- CLI：readline + AgentUi 接口 + 权限 prompter
-- TUI：raw mode + ANSI 渲染 + steering/follow-up 模式 + spinner + 鼠标滚轮翻看之前的内容 + 简单的权限弹窗
+- CLI：readline + AgentUi 接口 + 给插件用的确认 UI
+- TUI：raw mode + ANSI 渲染 + steering/follow-up 模式 + spinner + 鼠标滚轮翻看之前的内容 + 给插件用的确认 UI
 
 ### "一切皆插件"在 mini-pi 中的体现
 
@@ -156,7 +156,7 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 3. `ai/src/factory.ts` — createApi()
 4. `coding-agent/src/sandbox/path.ts` — 路径约束
 5. `coding-agent/src/sandbox/bash.ts` — 带安全约束的 bash
-6. `coding-agent/src/sandbox/permissions.ts` — 权限引擎
+6. `coding-agent/src/permissions/` — 权限确认插件（默认不装）
 7. `agent/src/tools/registry.ts` — Tool 接口 + 注册表 + 参数校验
 8. `coding-agent/src/tools/builtin.ts` — bash/read_file/write_file/edit_file
 9. `agent/src/tools/executor.ts` — 统一执行入口
@@ -177,8 +177,8 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 | 事件总线 | web 宿主 | 只做 CLI + TUI |
 | steering/follow-up | 会话隔离/配额 | 单用户单会话 |
 | abort | session manager | 不做多会话 |
-| Tool 注册表 + 参数校验 | subagent | 第一版不做嵌套 agent |
-| 权限引擎 | retry + 退避 | 放到 provider 内部简化 |
+| Tool 注册表 + 参数校验 | subagent、plan mode | 核心不做（参考 pi），需要时写成插件 |
+| 工具调用 hook（权限确认作为插件） | retry + 退避 | 放到 provider 内部简化 |
 | MCP 插件 | | |
 | Skills 插件 | | |
 | 流式输出（SSE） | | 已实现：agent loop 基于 stream() |
@@ -187,6 +187,6 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 | 路径约束 + bash 约束 | | |
 | OpenAI 兼容格式 + mock | Anthropic 原生格式 | DeepSeek、OpenRouter 都走 OpenAI 兼容接口，一种 translator 就够 |
 | TUI 鼠标滚轮翻看之前的内容 | | 长对话必须能往回翻 |
-| 简单的权限弹窗（询问一次：允许 / 拒绝） | 复杂的权限弹窗交互 | 权限必须问用户，但不需要多级菜单 |
+| 给插件用的简单确认 UI（允许 / 拒绝） | 复杂的权限弹窗交互 | 权限确认是插件、默认不装（参考 pi）；装了时只需要简单确认 |
 | session：按 storage / projection / types 等职责拆分 | | 复杂运行时的职责需要独立文件 |
 | MCP：按 client / adapter / loader / types 拆分 | | 外部协议和传输生命周期不适合塞进单文件 |

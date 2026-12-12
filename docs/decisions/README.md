@@ -27,3 +27,5 @@
 | 11-29 | [rpc 的 abort 不清空队列](2026-11-29-rpc-abort-keeps-queue.md) | 生效 |
 | 12-06 | [session 转发 Agent 事件，对外只有一种监听器](2026-12-06-session-event-forwarding.md) | 生效 |
 | 12-07 | [遗留审查问题的处理（流式 3–6、工具边界 1/2/3/5）](2026-12-07-review-leftovers.md) | 生效 |
+| 12-12 | [工具 hook 带 ctx；before 出错拦截，after 视来源而定；runner 为每个插手点提供适配器](2026-12-12-tool-hooks-context-and-errors.md) | 生效 |
+| 12-12 | [核心不内置权限、plan mode、subagent；需要时写成插件，隔离靠容器](2026-12-12-core-scope-like-pi.md) | 生效 |

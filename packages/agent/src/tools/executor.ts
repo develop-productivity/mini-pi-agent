@@ -63,12 +63,19 @@ export function prepareToolCall(
     const tool = registry.get(name)
     if (!tool)
         return { ok: false, error: `ERROR: unknown tool: ${name}` }
-    const validation = validateArgs(tool, rawArgs);
+    // 校验本身也可能抛错（比如 schema 里有 JS 不认的正则，MCP 工具的 schema 就可能这样）：
+    // 同样转成 ERROR 文本，不能让异常打断整轮、留下没有结果的 tool call
+    let validation: ValidateResult;
+    try {
+        validation = validateArgs(tool, rawArgs);
+    } catch (error) {
+        return { ok: false, error: `ERROR: ${error instanceof Error ? error.message : String(error)}` }
+    }
     if (!validation.ok) 
         return { ok: false, error: `ERROR: ${validation.msg}` }
     
     return { ok: true, tool, args: validation.args }
-    
+
 }
 
 export async function runPreparedTool(

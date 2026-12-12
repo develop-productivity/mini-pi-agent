@@ -1,12 +1,12 @@
 # 工具调用前后的 hook
 
-2026-12-08 · AI 起草，用户拍板 · 已确认，第 1 步已完成
+2026-12-08 · AI 起草，用户拍板 · 已确认，第 1、2 步已完成（第 4 节已修订：hook 带 ctx）
 
 ## 要解决什么
 
 现在模型要调用什么工具，agent loop 就直接执行，中间没有任何插手的位置：
 
-- **权限确认做不了**：执行 bash 之前问用户“允许吗？”，需要在执行前拦下来，用户拒绝就不执行。bash 不受工作区路径约束（见 DESIGN.md），这是它唯一可靠的防线。
+- **权限确认做不了**：执行 bash 之前问用户“允许吗？”，需要在执行前拦下来，用户拒绝就不执行。（2026-12-12 修订：权限确认只防误操作，不是安全边界；隔离靠容器或沙箱，权限确认写成插件、默认不装，见[决定](../decisions/2026-12-12-core-scope-like-pi.md)。）
 - **结果加工做不了**：比如把过长的工具输出截短、给结果加说明、记审计日志。
 - 以后的 extension、MCP 工具的策略，也需要同一个插手点。
 
@@ -81,18 +81,29 @@ hook 抛错：
 
 ### 4. `@mini-pi/coding-agent`：session 注册和组合 hook
 
+（2026-12-12 修订：hook 带 ctx，见[决定](../decisions/2026-12-12-tool-hooks-context-and-errors.md)。）
+
 ```ts
+/** 交给 hook 的上下文。这一步只有 signal；权限确认时再加 hasUI / ui。 */
+export interface ToolHookContext {
+    signal: AbortSignal;
+}
 export interface ToolHooks {
-    beforeToolCall?: BeforeToolCallHook;
-    afterToolCall?: AfterToolCallHook;
+    beforeToolCall?: (call: ToolCallInfo, ctx: ToolHookContext) => Promise<BeforeToolCallResult | undefined>;
+    afterToolCall?: (
+        call: ToolCallInfo & { result: string; isError: boolean },
+        ctx: ToolHookContext,
+    ) => Promise<AfterToolCallResult | undefined>;
 }
 ```
 
-- `CodingAgentSessionOptions` 和 `createSession()` 加 `toolHooks?: ToolHooks[]`。
-- session 构造 Agent 时只传**一对**组合后的函数（和事件转发一样：对 Agent 只挂一次）：
+- agent 层的 hook 签名不变（`(call, signal)`）：ctx 里会放 UI，agent 层不能知道。
+- `composeToolHooks(hooks)`（纯函数，`runtime/tool-hooks.ts`）把数组组合成 agent 层的**一对** hook，并把 `signal` 包装成 ctx 交给每个 hook：
   - before：按数组顺序调用，**第一个返回 block 的生效**，后面的不再调用。
   - after：按顺序链式调用，后一个拿到的是前一个改过的结果。
-- 第 7 步的权限确认就是一个 `ToolHooks`，由 Host 按运行模式创建后传进来（下一份设计）。
+  - 不捕获 hook 的错误：交给 loop 处理（before 抛错 → 拦截，after 抛错 → 结果变错误）。要容错的 hook 自己在内部 catch。
+- `CodingAgentSessionOptions` 和 `createSession()` 加 `toolHooks?: ToolHooks[]`；session 构造 Agent 时只传组合后的那一对（和事件转发一样：对 Agent 只挂一次）。`createCodingAgentSession` 的 `agentOptions` 类型去掉 `beforeToolCall` / `afterToolCall`，入口只有 `toolHooks`。
+- 第 7 步的权限确认就是一个 `ToolHooks`（下一份设计）。将来的 extension runner 是独立的中心，为每个插手点各提供一个适配器，工具调用的适配器是数组里的一项；runner 内部：extension 的 before 出错时往外抛（拦截），after 出错时上报并跳过（参考 pi）。
 
 ### 5. 事件
 
@@ -114,12 +125,12 @@ export interface ToolHooks {
 
 - 新增的都是可选字段：不传 hook 时行为和现在完全一样，已有测试应当全部不改就通过，这是回滚的保证。
 - `executeTool` 拆分后保留原函数和签名，导出不删。
-- 风险：before hook 会等待用户输入，这段时间 Agent 处于运行中、`tool_execution_start` 已发出；abort 要能打断等待（hook 拿到 signal），这点由第 3 节第 5 步和测试保证。
+- 风险：before hook 会等待用户输入，这段时间 Agent 处于运行中、`tool_execution_start` 已发出。**约定：before 和 after hook 都必须响应 signal**（和工具的 `execute` 一样），abort 时自己尽快结束；组合层在多个 hook 之间也不检查 abort（和 pi 一致），完全靠这条约定，所有 hook 返回后由 loop 第 5 步统一检查；loop 不用 `Promise.race` 兜底，否则 hook 仍在后台运行（比如确认提示还挂着）。响应 abort 而 reject 的 hook，结果统一为 `ERROR: Operation aborted`。
 
 ## 怎么验证
 
 - loop-smoke：放行、拦截（有 / 没有 reason）、before 抛错被当成拦截、等待 hook 时 abort、参数校验失败时不调 before 但调 after、after 改结果和 isError、after 抛错、事件顺序（被拦截的调用也有 start / end）、不传 hook 时行为不变。
-- session smoke：多个 hook 的组合（第一个 block 生效、after 链式）。
+- tool-hooks-smoke（coding-agent）：多个 hook 的组合（第一个 block 生效、after 链式）和经过 `createSession` 的接入。
 - 每一处都做反向验证。
 - `npm run typecheck`、`npm run smoke`。
 
@@ -150,6 +161,21 @@ export interface ToolHooks {
 第 1 步（agent 层）已完成：
 
 - 用户实现类型、`AgentOptions` / `AgentLoopConfig` 的 hook 字段、`executeTool` 拆分（`prepareToolCall` / `runPreparedTool`）、loop 中的 `runToolWithBeforeHook` 和 after hook；AI 修正命名、默认拦截原因、多余的 import。
-- loop-smoke 新增 10 个场景：放行、参数转换后 before / after 看到的参数一致、拦截（有 / 没有原因）、before 抛错、等待 hook 时 abort、参数校验失败、after 只改 result、只改 isError、after 抛错。
+- loop-smoke 新增 10 个场景：放行、参数转换后 before / after 看到的参数一致、拦截（有 / 没有原因）、before 抛错、等待 hook 时 abort、参数校验失败、after 只改 result、只改 isError、after 抛错。审查后又加 2 个（响应 abort 而 reject 的 hook、schema 正则非法导致校验抛错），共 12 个。
 - 反向验证：每一处 hook 逻辑去掉后都有测试失败。例外：第 5 步“hook 返回后复查 abort”和 `runPreparedTool` 里的 abort 检查互为保险，单独去掉任意一处行为不变，两处同时去掉测试失败。
 - 第 1 步按用户要求直接推送，未单独走代码审查；第 2 步（coding-agent 组合 hook）完成后，两步一起审查。
+
+第 2 步（coding-agent）已完成：
+
+- 用户实现 `ToolHooks` / `ToolHookContext`、`composeToolHooks`、session 和 SDK 的 `toolHooks`、导出；AI 补测试（`packages/coding-agent/test/tool-hooks-smoke.ts`：组合规则 6 个场景，经过 `createSession` 的不传 hook / 拦截 / 改写）。
+- 实现中发现并修复：after 的“当前结果”初始值写成了空字符串，session 总会装上组合后的 hook，导致所有工具结果变成空串；已有测试没检查工具结果的内容，新测试覆盖。
+- 审查见 [2026-12-12-tool-call-hooks](../reviews/2026-12-12-tool-call-hooks.md)。
+- 补充说明：第 1 步就因 abort 跳过的调用（loop 开头补 `Operation aborted` 的那些）不经过 after hook，它们没有开始执行，也不发执行事件；`executeTool` 现在先校验再查 abort，只在“已中止且参数非法”时返回的错误不同，loop 不受影响。
+
+## 修订（2026-12-12，用户拍板）
+
+参考 pi 的 `ExtensionRunner` 后修订第 4 节：
+
+1. 错误处理两种都保留：before 出错一律拦截；after 出错时，内置 hook 把结果换成错误，extension 由 runner 上报并跳过（参考 pi）。按来源区分，不加开关。
+2. coding-agent 层的 `ToolHooks` 带 `ctx`（这一步只有 `signal`），agent 层签名不变。插件从文件加载，拿不到 Host 的 UI，只能靠 ctx；权限确认也走同一条路。
+3. extension runner 是独立的中心，为每个插手点各提供一个适配器，不属于工具调用这一个插手点；其他插手点用到时再加，不做通用 hook 机制。

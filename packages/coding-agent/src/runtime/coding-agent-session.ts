@@ -23,6 +23,7 @@ import type { SessionEventListener, AgentSessionEvent, SessionListenerErrorHandl
 import { SessionStorage } from "../session/storage.ts";
 import type { CompactionEntry } from "../session/types.ts"
 import { buildContext } from "../session/build.ts"
+import { type ToolHooks, composeToolHooks } from "./tool-hooks.ts"
 import { 
     prepareCompaction, 
     generateSummary, 
@@ -40,7 +41,8 @@ export interface CodingAgentSessionOptions {
     cwd: string;
     abortSignal?: AbortSignal;
     compactionSettings?: CompactionSettings
-    onListenerError?: SessionListenerErrorHandler
+    onListenerError?: SessionListenerErrorHandler;
+    toolHooks?: ToolHooks[]
 }
 
 
@@ -276,7 +278,7 @@ export class CodingAgentSession {
  * 调用方再传会直接编译报错，而不是被悄悄忽略。
  */
 export async function createCodingAgentSession(
-    agentOptions: Omit<AgentOptions, "onListenerError" | "onLifecycleEvent">,
+    agentOptions: Omit<AgentOptions, "onListenerError" | "onLifecycleEvent" | "beforeToolCall" | "afterToolCall">,
     agentSessionOptions: CodingAgentSessionOptions,
 ): Promise<CodingAgentSession>{
     // 创建codingAgentSession
@@ -296,6 +298,9 @@ export async function createCodingAgentSession(
             ...agentOptions.initialState, // model 由 Host 决定
             messages: historyMessages
         },
+        ...composeToolHooks(
+            agentSessionOptions.toolHooks ?? []
+        ),
         onLifecycleEvent: createPersistenceHandler(sessionStorage)
     })
 
