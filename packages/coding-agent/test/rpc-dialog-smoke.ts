@@ -130,8 +130,8 @@ try {
         assert.ok(!lines.some((l) => l.type === "response" && l.command === "extension_ui_response"));
     }
 
-    // select：value 不在 choices 里、cancelled、回了 confirmed → 都按取消
-    for (const answer of [{ value: "rm everything" }, { cancelled: true }, { confirmed: true }]) {
+    // select：value 不在 choices 里、cancelled、回了 confirmed、cancelled 和合法 value 同时出现 → 都按取消
+    for (const answer of [{ value: "rm everything" }, { cancelled: true }, { confirmed: true }, { cancelled: true, value: "Deny" }]) {
         const { request, finished } = await startDialog();
         send({ type: "extension_ui_response", id: request.id, ...answer });
         assert.equal(await finished(), undefined, JSON.stringify(answer));
@@ -139,7 +139,7 @@ try {
 
     // confirm：请求格式；confirmed true / false；cancelled → false
     scenario = (ctx) => confirm(ctx);
-    for (const [answer, expected] of [[{ confirmed: true }, true], [{ confirmed: false }, false], [{ cancelled: true }, false], [{ value: "yes" }, false]] as const) {
+    for (const [answer, expected] of [[{ confirmed: true }, true], [{ confirmed: false }, false], [{ cancelled: true }, false], [{ value: "yes" }, false], [{ cancelled: true, confirmed: true }, false]] as const) {
         const { request, finished } = await startDialog();
         assert.equal(request.method, "confirm");
         assert.equal(request.message, "file.txt");
@@ -195,14 +195,18 @@ try {
         await tick();
     }
 
-    // stdin 关闭时对话框还在等：按取消返回，rpc 模式能正常结束
+    // stdin 关闭时对话框还在等：按取消返回；同一轮里之后再弹的对话框也直接取消、不再发请求（像模型被拦后换个写法再试），
+    // rpc 模式能正常结束
+    scenario = async (ctx) => [await select(ctx), await select(ctx)];
     {
         const before = results.length;
         await startDialog();
+        const requestsBefore = lines.filter((l) => l.type === "extension_ui_request").length;
         input.end();
         await within(done, 2000, "stdin 关闭后 rpc 应该结束");
         assert.equal(results.length, before + 1);
-        assert.equal(results.at(-1), undefined);
+        assert.deepEqual(results.at(-1), [undefined, undefined]);
+        assert.equal(lines.filter((l) => l.type === "extension_ui_request").length, requestsBefore, "输入关闭后不再发对话框请求");
     }
 
     // 所有输出都是协议数据：响应、对话框请求或 session 事件（都带 type）

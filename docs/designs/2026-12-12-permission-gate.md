@@ -1,6 +1,6 @@
 # 权限确认插件（permission gate）
 
-2026-12-12 · AI 起草，用户拍板 · 已确认，第 1–5 步已完成，待审查
+2026-12-12 · AI 起草，用户拍板 · 已确认，已完成，两轮审查结束
 
 ## 要解决什么
 
@@ -94,9 +94,10 @@ toolName 不是 bash，或 command 不危险 → 放行（undefined）
 command 在 alwaysAllowed 里           → 放行，不再问
 没有 ctx.ui                           → 拦截 "dangerous command blocked (no UI to confirm)"
 await ctx.ui.select(`Dangerous command: ${command}`, ["Allow once", "Always allow (this session)", "Deny"], { signal: ctx.signal, timeout })
+  ├─ 等待期间被中止（signal.aborted）→ 拦截 "aborted while waiting for confirmation"（说明是中止，不是用户拒绝）
   ├─ "Allow once"                  → 放行
   ├─ "Always allow (this session)" → 加入 alwaysAllowed，放行
-  └─ 其他（"Deny"、undefined）     → 拦截 "blocked by user"（abort 时 loop 第 5 步会给出 Operation aborted）
+  └─ 其他（"Deny"、undefined）     → 拦截 "blocked by user"
 ```
 
 **“始终允许”**：`alwaysAllowed` 是 `createPermissionGate` 闭包里的 `Set<string>`，每个 gate 实例一份，只在内存里、跟着 session 走，进程退出即失效。
@@ -126,6 +127,8 @@ await ctx.ui.select(`Dangerous command: ${command}`, ["Allow once", "Always allo
 - 调用方回 `{ type: "extension_ui_response", id, confirmed }`、`{ ..., value }` 或 `{ ..., cancelled: true }`。回答**不是命令**：在分派命令前单独处理，不回响应；id 找不到（已超时 / 已取消 / 已回答过）时忽略。
 - confirm 只认 `confirmed`；select 只认在 choices 里的 `value`；其余都按取消。
 - 用 `Map<id, 收尾函数>` 存等待中的请求；abort、超时、stdin 关闭时都按取消返回并从 Map 删除，不留悬空请求。取消不另发通知（和 pi 一致）。
+- stdin 关闭后，同一轮里再弹的对话框直接按取消、不发请求（模型被拦后常会换个写法再试，没人回答就会一直等）。interactive 同理。
+- 回答里带了 `cancelled` 就按取消，即使同时带了合法的 `confirmed` / `value`。
 - 新类型 `RpcExtensionUIRequest`（加进 `RpcOutput`）、`RpcExtensionUIResponse`（不进 `RpcCommand`）。
 
 ## 实现顺序
@@ -189,3 +192,4 @@ await ctx.ui.select(`Dangerous command: ${command}`, ["Allow once", "Always allo
 - 第 3.5 步：AI 加 `ExtensionUI.select`、`ConfirmOptions` 改名 `DialogOptions`；用户实现 gate 的 select 分支和 `alwaysAllowed`；AI 重写 permission-gate-smoke（once 下次还问、always 下次不问且只认完全相同的命令、记住后无 UI 也放行、两个 gate 互不影响、Deny / 取消 / 意外值拦截且不记住）。测试抓到过一次“把选项而不是命令存进集合”；反向验证 4 处（集合放到模块顶层、先查 UI 再查集合、once 也记住、兜底改成放行）均能发现。
 - 第 4 步：用户实现 interactive 的 `ExtensionUI`（`ask` + `pendingDialog`、confirm、按编号的 select、输入优先交给对话框、输入关闭时取消）；AI 整理注释并补 `packages/coding-agent/test/interactive-dialog-smoke.ts`（启动即绑定 UI、select 编号与各种无效输入、confirm、回答不进 steer 队列、超时、及时回答后计时器被清掉、abort、abort 后下一行正常处理、输入关闭时不卡住；print 模式装了 gate 时真实的 `rm -rf` 被拦截、目录仍在）。反向验证 9 处，8 处能发现；“去掉 `Number.isInteger`”发现不了，因为 `choices[0.5]` 本身就是 undefined，行为不变。
 - 第 5 步（AI 实现，用户要求）：`types.ts` 加 `RpcExtensionUIRequest` / `RpcExtensionUIResponse`；`rpc-mode.ts` 加 `requestDialog`（结构和 interactive 的 `ask` 相同，等待中的请求放在 Map 里）、`extensionUI` 并在启动时绑定、输入行先分流对话框回答、stdin 关闭时取消等待中的对话框。补 `packages/coding-agent/test/rpc-dialog-smoke.ts`（请求格式、select / confirm 的各种回答、未知 id 和重复回答、超时与晚到的回答、abort、stdin 关闭、stdout 全是协议数据）。反向验证 9 处，8 处能发现；“finish 不防重复”发现不了：回答后 id 已从 Map 删除，重复回答根本到不了 finish，到点的计时器再调 resolve 也会被 Promise 忽略，行为不变。
+- 审查第 1 轮（[记录](../reviews/2026-12-13-permission-gate.md)）：输入关闭后再弹对话框（rpc 卡死、interactive reject）、abort 被记成“用户拒绝”、cancelled 有歧义时按允许，均已修并补测试；正则 g / y 标志写进文档。

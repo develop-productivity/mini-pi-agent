@@ -116,6 +116,23 @@ function fakeUI(...answers: Array<string | undefined>) {
 }
 
 {
+    // 等待确认时被中止：select 按约定返回 undefined；拦截理由要说明是中止，不是“用户拒绝”
+    const gate = createPermissionGate();
+    const controller = new AbortController();
+    const ui: ExtensionUI = {
+        confirm: async () => false,
+        select: async () => {
+            controller.abort();
+            return undefined;
+        },
+    };
+    assert.deepEqual(await gate.beforeToolCall?.(bash("rm -rf /"), { signal: controller.signal, ui }), {
+        block: true,
+        reason: "aborted while waiting for confirmation",
+    });
+}
+
+{
     // 选项：timeout 交给 select；自定义 patterns 替换默认规则
     const gate = createPermissionGate({ timeout: 5000, patterns: [/git push --force/] });
     const { ui, calls } = fakeUI(ONCE);

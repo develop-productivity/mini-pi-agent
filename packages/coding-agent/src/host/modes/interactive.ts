@@ -94,8 +94,9 @@ export function runInteractiveMode(
         return new Promise((resolve) => {
             let timeoutId: ReturnType<typeof setTimeout> | undefined;
             let finished = false;
-            // 已经中止就不问了；这时还不能调用 finish（它用到的 onAbort 还没声明）
-            if (options.signal.aborted) {
+            // 已经中止、或者输入已关闭（没人能回答，rl.prompt() 也会抛错），就不问了；
+            // 这时还不能调用 finish（它用到的 onAbort 还没声明）
+            if (options.signal.aborted || closed) {
                 resolve(undefined);
                 return;
             }

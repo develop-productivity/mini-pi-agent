@@ -165,16 +165,21 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
             assert.equal(results.length, before.results + 1, "这一行不该交给对话框");
         }
 
-        // 输入关闭（stdin 结束）时对话框还在等：按取消返回，模式能正常退出而不是卡住
-        scenario = (ctx) => ask(ctx);
+        // 输入关闭（stdin 结束）时对话框还在等：按取消返回；同一轮里之后再弹的对话框也直接取消（不 reject、不再打印问题），
+        // 模式能正常退出而不是卡住
+        scenario = async (ctx) => [await ask(ctx), await ask(ctx, 30)];
         {
             const before = { results: results.length, printed: printed.length };
             input.write("go\n");
             await waitFor(() => printed.slice(before.printed).includes("输入编号"), "对话框出现");
+            const printedAtClose = printed.length;
             input.end();
             await within(done, 2000, "输入关闭后 interactive 应该退出");
-            assert.equal(results.length, before.results + 1);
-            assert.equal(results.at(-1), undefined);
+            assert.equal(results.length, before.results + 1, "ask 不能 reject（否则 hook 抛错，没有结果）");
+            assert.deepEqual(results.at(-1), [undefined, undefined]);
+            await tick(60);
+            assert.ok(!printed.slice(printedAtClose).includes("输入编号"), "输入关闭后不再打印问题");
+            assert.ok(!printed.slice(printedAtClose).includes("(已超时)"), "没发出的对话框不能留下计时器");
         }
         await session.dispose();
     } finally {

@@ -86,12 +86,14 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
     let abortedWhileCompacting = false;
     /** 等待回答的对话框：id → 收尾函数。回答、abort、超时、stdin 关闭都调用它。 */
     const pendingDialogs = new Map<string, (response: RpcExtensionUIResponse | undefined) => void>();
+    /** stdin 已关闭：没人能回答了。之后的对话框直接按取消，不再发请求（否则这一轮会一直等下去，进程退不出）。 */
+    let inputClosed = false;
 
     /** 发出对话框请求，等调用方回答；abort、超时、stdin 关闭时返回 undefined。永远不 reject。 */
     function requestDialog(fields: DialogFields, options: DialogOptions): Promise<RpcExtensionUIResponse | undefined> {
         return new Promise((resolve) => {
-            // 已经中止就不发请求
-            if (options.signal.aborted) {
+            // 已经中止、或者输入已关闭，就不发请求
+            if (options.signal.aborted || inputClosed) {
                 resolve(undefined);
                 return;
             }
@@ -117,12 +119,15 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
     const extensionUI: ExtensionUI = {
         confirm: async (title, message, options) => {
             const response = await requestDialog({ method: "confirm", title, message }, options);
-            return response !== undefined && "confirmed" in response && response.confirmed === true;
+            // 带了 cancelled 就按取消，不管还带了什么（有歧义时按更安全的一边）
+            if (response === undefined || "cancelled" in response) return false;
+            return "confirmed" in response && response.confirmed === true;
         },
         select: async (title, choices, options) => {
             const response = await requestDialog({ method: "select", title, choices: [...choices] }, options);
-            // 调用方可能回任意字符串：只接受 choices 里的一项，其余按取消
-            if (response !== undefined && "value" in response && choices.includes(response.value)) return response.value;
+            // 调用方可能回任意字符串：只接受 choices 里的一项，其余按取消；带了 cancelled 也按取消
+            if (response === undefined || "cancelled" in response) return undefined;
+            if ("value" in response && choices.includes(response.value)) return response.value;
             return undefined;
         },
     };
@@ -274,6 +279,7 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
             async () => {
                 // 调用方关闭 stdin：等待中的对话框按取消返回（否则 running 永远结束不了），
                 // 再等当前运行结束，dispose 和退出由 cli.ts 负责。finish 会从 Map 里删除自己：Map 遍历时删除当前项是安全的
+                inputClosed = true;
                 for (const finish of pendingDialogs.values()) finish(undefined);
                 if (running) await running;
                 resolve();

@@ -16,7 +16,10 @@ export const DEFAULT_DANGEROUS_PATTERNS: readonly RegExp[] = [
     /\b(chmod|chown)\b.*\b777\b/i,
 ];
 
-/** 纯函数：命令是否匹配任一危险模式。 */
+/**
+ * 纯函数：命令是否匹配任一危险模式。
+ * patterns 里的正则不要带 g / y 标志：带了之后 test() 会记住上次匹配的位置（lastIndex），同一条命令第二次可能匹配不上而被放行。
+ */
 export function isDangerousCommand(command: string, patterns: readonly RegExp[] = DEFAULT_DANGEROUS_PATTERNS): boolean {
     for (const pattern of patterns) {
         if (pattern.test(command)) return true;   // 有一条匹配上，就危险，马上返回
@@ -26,6 +29,7 @@ export function isDangerousCommand(command: string, patterns: readonly RegExp[] 
 
 
 export interface PermissionGateOptions {
+    /** 替换默认的危险模式。正则不要带 g / y 标志（见 isDangerousCommand）。 */
     patterns?: readonly RegExp[];
     /** 交给 ui.select 的超时（毫秒），不传就一直等。 */
     timeout?: number;
@@ -43,6 +47,8 @@ export function createPermissionGate(options: PermissionGateOptions = {}): ToolH
             if(alwaysAllowed.has(command)) { return undefined; }
             if(!ctx.ui) return {block: true, reason: "dangerous command blocked (no UI to confirm)"}
             const choice = await ctx.ui.select(`Dangerous command: ${command}`, CHOICES, {signal: ctx.signal, ...(options.timeout !== undefined ? { timeout: options.timeout } : {}) })
+            // 等待确认时被中止（Ctrl+C / rpc abort）：说明是中止，不是用户拒绝，免得模型下一轮误以为用户不同意
+            if (ctx.signal.aborted) return { block: true, reason: "aborted while waiting for confirmation" };
             if (choice === ALWAYS_ALLOW) { 
                 alwaysAllowed.add(command)
                 return undefined; 

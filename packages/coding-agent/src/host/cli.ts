@@ -5,7 +5,8 @@
  *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts --mode print "现在几点？" # 单次运行
  *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts --mode rpc              # stdin/stdout JSONL
  *
- * 通用参数：--session <path>、--session-dir <dir>（或环境变量 MINI_PI_SESSION_DIR）。
+ * 通用参数：--session <path>、--session-dir <dir>（或环境变量 MINI_PI_SESSION_DIR）、
+ * --confirm-dangerous（危险的 bash 命令执行前确认，默认不装）。
  *
  * 各模式只负责输入输出；session 的创建和销毁都在这里，三种模式共用。
  * 注意：rpc 模式下 stdout 只能出现协议数据，这里的提示和报错都写 stderr。
