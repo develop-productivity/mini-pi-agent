@@ -69,7 +69,8 @@ mini-pi-agent/
 │       ├── host/                 # args / bootstrap / renderer / cli（入口分发）/ modes（interactive、print、rpc）；TUI 待实现
 │       ├── tools/builtin.ts      # bash / read_file / write_file / edit_file
 │       ├── session/              # append-only JSONL + buildContext
-│       ├── permissions/          # 权限确认插件（规划中，默认不装）
+│       ├── extensions/           # 给 extension 的能力：ExtensionUI、ExtensionBindings
+│       ├── permissions/          # 权限确认 extension（默认不装）
 │       ├── sandbox/              # path.ts / bash.ts
 │       └── mcp/                  # client / loader / adapter
 ├── demo/                         # 单文件 demo，不依赖任何包

@@ -5,6 +5,7 @@
  * - 运行中输入一行 → session.steer()，本轮工具执行完后插入
  * - 运行中 Ctrl+C → 先取回排队的输入、再中止；空闲时 Ctrl+C 或 /exit → 退出
  * - 空闲时 /compact → session.compact()；压缩中输入的行先保留，结束后放回输入行（Ctrl+C 中止压缩）
+ * - extension 弹出对话框（confirm / select）时，下一行输入优先作为回答；Ctrl+C、超时、输入关闭都按取消处理
  *
  * 返回的 Promise 在用户退出、且当前运行结束后 resolve；dispose 和退出进程由 cli.ts 负责。
  */
@@ -14,6 +15,7 @@ import type { Readable, Writable } from "node:stream";
 import type { CodingAgentSession } from "../../runtime/coding-agent-session.ts";
 import { createRenderer } from "../renderer.ts";
 import type { AgentUI, HostOptions } from "../types.ts";
+import type { DialogOptions, ExtensionUI } from "../../extensions/types.ts";
 
 /** 输入输出流：默认是终端，测试里换成内存流。 */
 export interface InteractiveIO {
@@ -54,10 +56,76 @@ export function runInteractiveMode(
     let compacting = false;
     let closed = false;
     let restoreText = "";
+    // 等待回答的对话框：有值时，下一行输入交给它，不当 prompt / steer
+    let pendingDialog: ((answer: string | undefined) => void) | undefined;
     session.subscribe((event) => {
         if (event.type === "compaction_start") compacting = true;
         if (event.type === "compaction_end") compacting = false;
     });
+
+    // 给 extension 用的对话框（见 docs/designs/2026-12-12-permission-gate.md 第 4 节）
+    const extensionUI: ExtensionUI = {
+        confirm: async (title, message, options) => {
+            const result = await ask(`${title}: ${message} [y/N]`, options);
+            const answer = result?.trim().toLowerCase();
+            if (answer === "y" || answer === "yes") {
+                return true;
+            }
+            return false;
+        },
+        select: async (title, choices, options) => {
+            // 输入编号：选项可能是任意文字（以后 question 工具的选项来自模型），只有编号对任何选项都适用
+            const message = `${title}\n`
+                + choices.map((choice, i) => `${i + 1}) ${choice}`).join("\n")
+                + "\n输入编号，回车取消";
+            const result = await ask(message, options);
+            if (!result) return undefined;
+            const n = Number(result);
+            if (Number.isInteger(n) && n >= 1 && n <= choices.length) {
+                return choices[n - 1];
+            }
+            return undefined; // 编号无效按取消处理
+        },
+    };
+
+    session.bindExtensions({ ui: extensionUI });
+    /** 打印问题，等下一行输入；abort、超时、输入关闭时返回 undefined。永远不 reject。 */
+    function ask(question: string, options: DialogOptions): Promise<string | undefined> {
+        return new Promise((resolve) => {
+            let timeoutId: ReturnType<typeof setTimeout> | undefined;
+            let finished = false;
+            // 已经中止就不问了；这时还不能调用 finish（它用到的 onAbort 还没声明）
+            if (options.signal.aborted) {
+                resolve(undefined);
+                return;
+            }
+            const onAbort = () => {
+                consoleUI.writeLine("(已取消)");
+                finish(undefined);
+            };
+            // 回答、abort、超时、输入关闭都走这里：只收尾一次；清掉对话框、计时器和监听，最后 resolve
+            const finish = (answer: string | undefined) => {
+                if (finished) return;
+                finished = true;
+                pendingDialog = undefined;
+                if (timeoutId !== undefined) clearTimeout(timeoutId);
+                options.signal.removeEventListener("abort", onAbort);
+                resolve(answer);
+            };
+            if (options.timeout !== undefined) {
+                timeoutId = setTimeout(() => {
+                    consoleUI.writeLine("(已超时)");
+                    finish(undefined);
+                }, options.timeout);
+            }
+            options.signal.addEventListener("abort", onAbort, { once: true });
+
+            pendingDialog = finish;
+            // 用 writeLine 输出：rl.write 是往输入行里塞字（像用户敲的），会混进回答
+            consoleUI.writeLine(question);
+            rl.prompt();
+        });
+    }
 
     function showPrompt(): void {
         if (closed) return;
@@ -96,6 +164,11 @@ export function runInteractiveMode(
 
     rl.on("line", (line) => {
         const text = line.trim();
+        // 对话框等待回答时，这一行就是回答：排在 /exit、压缩、steer 之前
+        if (pendingDialog) {
+            pendingDialog(text);
+            return;
+        }
         if (text === "/exit") {
             rl.close();
             return;
@@ -145,6 +218,7 @@ export function runInteractiveMode(
         rl.on("close", async () => {
             closed = true;
             // stdin 被关掉（比如管道输入读完）时，等当前这次运行结束再返回
+            pendingDialog?.(undefined); // 等待中的对话框按取消返回，否则 running 永远结束不了
             if (running) await running;
             resolve();
         });

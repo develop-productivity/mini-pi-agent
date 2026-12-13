@@ -10,7 +10,14 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { createMockApi } from "@mini-pi/ai";
 import { defineTool, type ToolCallInfo } from "@mini-pi/agent";
-import { composeToolHooks, createSession, type ToolHookContext, type ToolHooks } from "../src/index.ts";
+import {
+    composeToolHooks,
+    createPermissionGate,
+    createSession,
+    type ExtensionUI,
+    type ToolHookContext,
+    type ToolHooks,
+} from "../src/index.ts";
 
 const signal = new AbortController().signal;
 const call: ToolCallInfo = { toolCallId: "c1", toolName: "echo", args: { text: "hi" } };
@@ -117,6 +124,35 @@ const done = { ...call, result: "original", isError: false };
     await assert.rejects(composed.afterToolCall(done, signal), /redaction failed/);
 }
 
+{
+    // getUI：每次调用时读当前的 UI；没有 UI 时 ctx 里没有 ui 这个键
+    const seen: ToolHookContext[] = [];
+    const record: ToolHooks = {
+        beforeToolCall: async (_call, ctx) => {
+            seen.push(ctx);
+            return undefined;
+        },
+        afterToolCall: async (_call, ctx) => {
+            seen.push(ctx);
+            return undefined;
+        },
+    };
+    const ui: ExtensionUI = { confirm: async () => true, select: async () => undefined };
+    let current: ExtensionUI | undefined;
+    const composed = composeToolHooks([record], () => current);
+    await composed.beforeToolCall(call, signal);
+    current = ui;
+    await composed.beforeToolCall(call, signal);
+    await composed.afterToolCall(done, signal);
+    current = undefined;
+    await composed.afterToolCall(done, signal);
+    assert.deepEqual(seen.map((ctx) => "ui" in ctx), [false, true, true, false]);
+    assert.equal(seen[1]?.ui, ui);
+    // 不传 getUI：和以前一样只有 signal
+    await composeToolHooks([record]).beforeToolCall(call, signal);
+    assert.deepEqual(Object.keys(seen.at(-1) ?? {}), ["signal"]);
+}
+
 // ---- 经过 createSession：hook 真的接到了 Agent 上 ----
 
 let executions = 0;
@@ -131,7 +167,10 @@ const echoTool = defineTool({
 });
 
 /** 跑一轮“调用 echo → 最终回复”，返回 tool_execution_end 的结果。 */
-async function runOnce(toolHooks?: ToolHooks[]): Promise<{ result: string; isError: boolean }> {
+async function runOnce(
+    toolHooks?: ToolHooks[],
+    setup?: (session: Awaited<ReturnType<typeof createSession>>["session"]) => void,
+): Promise<{ result: string; isError: boolean }> {
     const dir = mkdtempSync(join(tmpdir(), "mini-pi-tool-hooks-"));
     try {
         const api = createMockApi({
@@ -145,6 +184,7 @@ async function runOnce(toolHooks?: ToolHooks[]): Promise<{ result: string; isErr
             cwd: dir,
             ...(toolHooks ? { toolHooks } : {}),
         });
+        setup?.(session);
         let end: { result: string; isError: boolean } | undefined;
         session.subscribe((event) => {
             if (event.type === "tool_execution_end") end = { result: event.result, isError: event.isError };
@@ -173,6 +213,46 @@ async function runOnce(toolHooks?: ToolHooks[]): Promise<{ result: string; isErr
 
     const rewritten = await runOnce([{ afterToolCall: async ({ result }) => ({ result: result.toUpperCase() }) }]);
     assert.deepEqual(rewritten, { result: "ECHO: HI", isError: false });
+}
+
+{
+    // session.bindExtensions：permission gate 经过 session 拿到绑定的 UI；解绑后回到“没有 UI”
+    const dangerous = createPermissionGate({ patterns: [/^hi$/] }); // 让 echo 的参数 "hi" 算作危险
+    const asBash: ToolHooks = {
+        // echo 不是 bash：包一层，把调用伪装成 bash 交给 gate
+        beforeToolCall: (c, ctx) => dangerous.beforeToolCall!({ ...c, toolName: "bash", args: { command: c.args.text } }, ctx),
+    };
+    const prompts: string[] = [];
+    const yes: ExtensionUI = {
+        confirm: async () => true,
+        select: async (title, choices) => {
+            prompts.push(title);
+            return choices[0]; // 第一项是 Allow once
+        },
+    };
+    const before = executions;
+    // 没绑定 UI：拦截
+    assert.deepEqual(await runOnce([asBash]), { result: "ERROR: Blocked: dangerous command blocked (no UI to confirm)", isError: true });
+    // 绑定了同意的 UI：执行
+    assert.deepEqual(await runOnce([asBash], (s) => s.bindExtensions({ ui: yes })), { result: "echo: hi", isError: false });
+    assert.deepEqual(prompts, ["Dangerous command: hi"]);
+    // 绑定后再解绑：回到拦截
+    assert.deepEqual(
+        await runOnce([asBash], (s) => {
+            s.bindExtensions({ ui: yes });
+            s.bindExtensions({ ui: undefined });
+        }),
+        { result: "ERROR: Blocked: dangerous command blocked (no UI to confirm)", isError: true },
+    );
+    // 只传别的字段（空对象）不会清掉已绑定的 UI
+    assert.deepEqual(
+        await runOnce([asBash], (s) => {
+            s.bindExtensions({ ui: yes });
+            s.bindExtensions({});
+        }),
+        { result: "echo: hi", isError: false },
+    );
+    assert.equal(executions, before + 2);
 }
 
 console.log("tool hooks smoke ok");

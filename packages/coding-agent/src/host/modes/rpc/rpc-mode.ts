@@ -16,12 +16,24 @@
  * - 压缩期间收到 abort：缓存不自动发出（同“abort 不清空队列”的决定），留到下一次 prompt 作为 follow_up；
  *   clear_queue 会把缓存一起取回。
  * - prompt / compact 直接拒绝，调用方等 compaction_end 后再发。
+ *
+ * extension 的对话框（ExtensionUI）：输出 extension_ui_request，等调用方回 extension_ui_response（按 id 对应）。
+ * abort、超时、stdin 关闭都按取消处理；回答不是命令，不回响应，找不到 id 时忽略（和 pi 一致）。
  */
+import { randomUUID } from "node:crypto";
 import { stdin, stdout } from "node:process";
 import type { Readable, Writable } from "node:stream";
 import type { CodingAgentSession } from "../../../runtime/coding-agent-session.ts";
+import type { DialogOptions, ExtensionUI } from "../../../extensions/types.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
-import type { RpcCommand, RpcCommandType, RpcOutput, RpcResponse } from "./types.ts";
+import type {
+    RpcCommand,
+    RpcCommandType,
+    RpcExtensionUIRequest,
+    RpcExtensionUIResponse,
+    RpcOutput,
+    RpcResponse,
+} from "./types.ts";
 
 /** 输入输出流：默认是 stdin / stdout，测试里换成内存流。 */
 export interface RpcIO {
@@ -40,13 +52,21 @@ function failure(id: string | undefined, command: RpcCommandType | "parse", erro
  * 只做最基本的形状检查：是对象、type 是字符串。
  * TODO（可选）：用 typebox 给 RpcCommand 写 schema 做完整校验（项目里工具参数已经这么做了）。
  */
-function parseCommand(line: string): RpcCommand {
+function parseCommand(line: string): RpcCommand | RpcExtensionUIResponse {
     const value: unknown = JSON.parse(line);
     if (typeof value !== "object" || value === null || typeof (value as { type?: unknown }).type !== "string") {
         throw new Error("命令必须是带 type 字段的 JSON 对象");
     }
-    return value as RpcCommand;
+    return value as RpcCommand | RpcExtensionUIResponse;
 }
+
+/**
+ * 请求里除 type、id 之外的字段。
+ * 不能写 Omit<RpcExtensionUIRequest, "type" | "id">：Omit 作用在联合类型上只保留各成员共有的键，
+ * message / choices 会丢掉；用条件类型把它“分配”到联合的每个成员上。
+ */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type DialogFields = DistributiveOmit<RpcExtensionUIRequest, "type" | "id" | "timeout">;
 
 export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: stdin, output: stdout }): Promise<void> {
     /** 输出流只能写协议数据；所有输出都经过这里。 */
@@ -64,6 +84,49 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
     let pending: Array<{ type: "steer" | "follow_up"; message: string }> = [];
     /** 压缩期间收到过 abort：这次压缩结束后不自动发出缓存。 */
     let abortedWhileCompacting = false;
+    /** 等待回答的对话框：id → 收尾函数。回答、abort、超时、stdin 关闭都调用它。 */
+    const pendingDialogs = new Map<string, (response: RpcExtensionUIResponse | undefined) => void>();
+
+    /** 发出对话框请求，等调用方回答；abort、超时、stdin 关闭时返回 undefined。永远不 reject。 */
+    function requestDialog(fields: DialogFields, options: DialogOptions): Promise<RpcExtensionUIResponse | undefined> {
+        return new Promise((resolve) => {
+            // 已经中止就不发请求
+            if (options.signal.aborted) {
+                resolve(undefined);
+                return;
+            }
+            const id = randomUUID();
+            let timeoutId: ReturnType<typeof setTimeout> | undefined;
+            const onAbort = () => finish(undefined);
+            // 只收尾一次：从 Map 里删掉后，晚到的回答、重复的回答都找不到 id，被忽略
+            const finish = (response: RpcExtensionUIResponse | undefined) => {
+                if (!pendingDialogs.delete(id)) return;
+                if (timeoutId !== undefined) clearTimeout(timeoutId);
+                options.signal.removeEventListener("abort", onAbort);
+                resolve(response);
+            };
+            pendingDialogs.set(id, finish);
+            if (options.timeout !== undefined) timeoutId = setTimeout(() => finish(undefined), options.timeout);
+            options.signal.addEventListener("abort", onAbort, { once: true });
+            // stdout 只能写协议数据：取消 / 超时都不打印，调用方从 timeout 或后续事件得知
+            output({ type: "extension_ui_request", id, ...fields, ...(options.timeout !== undefined ? { timeout: options.timeout } : {}) });
+        });
+    }
+
+    // 给 extension 用的对话框（见 docs/designs/2026-12-12-permission-gate.md 第 4 节）
+    const extensionUI: ExtensionUI = {
+        confirm: async (title, message, options) => {
+            const response = await requestDialog({ method: "confirm", title, message }, options);
+            return response !== undefined && "confirmed" in response && response.confirmed === true;
+        },
+        select: async (title, choices, options) => {
+            const response = await requestDialog({ method: "select", title, choices: [...choices] }, options);
+            // 调用方可能回任意字符串：只接受 choices 里的一项，其余按取消
+            if (response !== undefined && "value" in response && choices.includes(response.value)) return response.value;
+            return undefined;
+        },
+    };
+    session.bindExtensions({ ui: extensionUI });
 
     /** 在后台跑一轮 prompt；结束后清 running，并发出这期间（阈值压缩时）缓存的输入。 */
     function startPrompt(message: string): void {
@@ -194,17 +257,24 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
             io.input,
             (line) => {
                 if (!line.trim()) return;
-                let command: RpcCommand;
+                let command: RpcCommand | RpcExtensionUIResponse;
                 try {
                     command = parseCommand(line);
                 } catch (error) {
                     output(failure(undefined, "parse", error));
                     return;
                 }
+                // 对话框的回答不是命令：交给等待中的对话框，不回响应；id 找不到（已超时 / 已取消）就忽略
+                if (command.type === "extension_ui_response") {
+                    pendingDialogs.get(command.id)?.(command);
+                    return;
+                }
                 handleCommand(command);
             },
             async () => {
-                // 调用方关闭 stdin：等当前运行结束再返回，dispose 和退出由 cli.ts 负责
+                // 调用方关闭 stdin：等待中的对话框按取消返回（否则 running 永远结束不了），
+                // 再等当前运行结束，dispose 和退出由 cli.ts 负责。finish 会从 Map 里删除自己：Map 遍历时删除当前项是安全的
+                for (const finish of pendingDialogs.values()) finish(undefined);
                 if (running) await running;
                 resolve();
             },

@@ -24,6 +24,7 @@ import { SessionStorage } from "../session/storage.ts";
 import type { CompactionEntry } from "../session/types.ts"
 import { buildContext } from "../session/build.ts"
 import { type ToolHooks, composeToolHooks } from "./tool-hooks.ts"
+import type { ExtensionBindings } from "../extensions/types.ts"
 import { 
     prepareCompaction, 
     generateSummary, 
@@ -73,14 +74,18 @@ export class CodingAgentSession {
     private compactionFinished?: Promise<void>;
     /** 这一轮 prompt 是否被 abort() 过；阈值压缩靠它跳过被中止的一轮（工具执行中中止时消息上看不出来）。 */
     private promptAborted = false;
+    /** 宿主绑定给 extension 的能力。和组合后的 hook 共用同一个对象：hook 每次调用时从这里读当前的 UI。 */
+    private readonly extensionBindings: ExtensionBindings;
 
     constructor(
         agent: Agent,
         sessionStorage : SessionStorage, 
         streamFn: StreamFn, 
         compactionSettings: CompactionSettings,
-        onListenerError?: SessionListenerErrorHandler
+        onListenerError?: SessionListenerErrorHandler,
+        extensionBindings: ExtensionBindings = {},
     ) {
+        this.extensionBindings = extensionBindings;
         this.agent = agent;
 		this.sessionStorage = sessionStorage;
         this.streamFn = streamFn;
@@ -90,6 +95,17 @@ export class CodingAgentSession {
         // 返回 emit 的 Promise，AgentEventBus 会 await 它，外部监听器处理完才发下一个事件。
         this.unsubscribeAgent = this.agent.subscribe((event, signal) => this.emit(event, signal));
     }
+    /**
+     * 宿主把能力绑定给 extension（参考 pi 的 bindExtensions）：各运行模式启动后调用。
+     * 只覆盖传了的字段；传 { ui: undefined } 表示解绑。
+     */
+    bindExtensions(bindings: ExtensionBindings): void {
+        if ("ui" in bindings) {
+            if (bindings.ui) this.extensionBindings.ui = bindings.ui;
+            else delete this.extensionBindings.ui;
+        }
+    }
+
     async prompt(text: string): Promise<void> {
         if (this.disposed) {
             throw new Error("This session has been disposed, do not use prompt.")
@@ -289,6 +305,9 @@ export async function createCodingAgentSession(
             cwd: agentSessionOptions.cwd,
         });
     const historyMessages = buildContext(sessionStorage.getEntries())
+    // 先建一个空的绑定对象：Agent 先于 session 创建，hook 只能先拿到这个对象，
+    // 之后 session.bindExtensions 往里写，hook 下次调用时读到的就是新值
+    const bindings: ExtensionBindings = {};
     const agent = new Agent({
         tools: agentOptions.tools,
         toolRegistry: agentOptions.toolRegistry,
@@ -298,12 +317,10 @@ export async function createCodingAgentSession(
             ...agentOptions.initialState, // model 由 Host 决定
             messages: historyMessages
         },
-        ...composeToolHooks(
-            agentSessionOptions.toolHooks ?? []
-        ),
+        ...composeToolHooks(agentSessionOptions.toolHooks ?? [], () => bindings.ui),
         onLifecycleEvent: createPersistenceHandler(sessionStorage)
     })
 
     const compactionSettings = agentSessionOptions.compactionSettings ?? DEFAULT_COMPACTION_SETTINGS
-    return new CodingAgentSession(agent, sessionStorage, agentOptions.streamFn, compactionSettings, agentSessionOptions.onListenerError)
+    return new CodingAgentSession(agent, sessionStorage, agentOptions.streamFn, compactionSettings, agentSessionOptions.onListenerError, bindings)
 }

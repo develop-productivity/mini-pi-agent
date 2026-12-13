@@ -4,7 +4,9 @@
  * 传输：stdin / stdout 上的 JSONL，一行一个 JSON。
  *   - 调用方 → mini-pi（stdin）：RpcCommand
  *   - mini-pi → 调用方（stdout）：RpcResponse（回应某条命令）或 AgentSessionEvent（运行中的事件流，含压缩事件）
- *   - 调用方靠 type 区分：type === "response" 是响应，其余都是事件
+ *   - mini-pi → 调用方（stdout）还有 RpcExtensionUIRequest：extension 要弹对话框（参考 pi 的 extension_ui_request）
+ *   - 调用方 → mini-pi（stdin）用 RpcExtensionUIResponse 回答对话框；它不是命令，没有响应
+ *   - 调用方靠 type 区分：type === "response" 是响应，"extension_ui_request" 是对话框，其余都是事件
  *   - 调试日志只能写 stderr，stdout 只能出现协议数据
  *
  * id：调用方可选地给每条命令带 id，响应原样带回，用来把响应和命令对上。
@@ -47,5 +49,23 @@ export type RpcResponse =
     // 任何命令都可能失败；无法解析的行 command 为 "parse"
     | { id?: string; type: "response"; command: RpcCommandType | "parse"; success: false; error: string };
 
-/** stdout 上的一行：命令的响应，或者 Agent 的事件。 */
-export type RpcOutput = RpcResponse | AgentSessionEvent;
+/**
+ * mini-pi → 调用方：extension 要弹对话框（ExtensionUI.confirm / select）。
+ * 调用方用 extension_ui_response 回答，id 原样带回；timeout（毫秒）到了 mini-pi 按取消处理，调用方可以据此显示倒计时。
+ * abort / 超时后 mini-pi 不再等这个 id，也不另发通知；之后收到的回答会被忽略。
+ */
+export type RpcExtensionUIRequest =
+    | { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string; timeout?: number }
+    | { type: "extension_ui_request"; id: string; method: "select"; title: string; choices: string[]; timeout?: number };
+
+/**
+ * 调用方 → mini-pi：对话框的回答。不是命令：没有响应；id 找不到（已超时 / 已取消 / 已回答过）时忽略。
+ * confirm 用 confirmed，select 用 value（不在 choices 里按取消），任何对话框都可以回 cancelled。
+ */
+export type RpcExtensionUIResponse =
+    | { type: "extension_ui_response"; id: string; confirmed: boolean }
+    | { type: "extension_ui_response"; id: string; value: string }
+    | { type: "extension_ui_response"; id: string; cancelled: true };
+
+/** stdout 上的一行：命令的响应、Agent 的事件，或者 extension 的对话框请求。 */
+export type RpcOutput = RpcResponse | AgentSessionEvent | RpcExtensionUIRequest;

@@ -29,3 +29,6 @@
 | 12-07 | [遗留审查问题的处理（流式 3–6、工具边界 1/2/3/5）](2026-12-07-review-leftovers.md) | 生效 |
 | 12-12 | [工具 hook 带 ctx；before 出错拦截，after 视来源而定；runner 为每个插手点提供适配器](2026-12-12-tool-hooks-context-and-errors.md) | 生效 |
 | 12-12 | [核心不内置权限、plan mode、subagent；需要时写成插件，隔离靠容器](2026-12-12-core-scope-like-pi.md) | 生效 |
+| 12-13 | [术语：extension；宿主能力用 bindExtensions 绑定](2026-12-13-extension-terminology.md) | 生效 |
+| 12-13 | [权限确认的“始终允许”：会话内、按完整命令记](2026-12-13-permission-always-allow.md) | 生效 |
+| 12-13 | [rpc 的 extension 对话框和 pi 对齐](2026-12-13-rpc-extension-ui.md) | 生效 |

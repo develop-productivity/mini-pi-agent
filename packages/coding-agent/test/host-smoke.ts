@@ -20,6 +20,9 @@ assert.deepEqual(parseHostArgs(["--mode", "print", "hello", "world"]), { mode: "
 assert.deepEqual(parseHostArgs(["--mode", "rpc"]), { mode: "rpc" });
 assert.throws(() => parseHostArgs(["--mode", "web"]), /--mode 只能是/);
 assert.throws(() => parseHostArgs(["--mode"]), /需要一个值/);
+assert.deepEqual(parseHostArgs(["--confirm-dangerous"]), { confirmDangerous: true });
+// 开关不带值：后面的消息不能被吃掉
+assert.deepEqual(parseHostArgs(["--mode", "print", "--confirm-dangerous", "hi"]), { mode: "print", confirmDangerous: true, messages: ["hi"] });
 
 // rpc 的 JSONL：只按 \n 切分，字符串里的 U+2028 不能断行；多字节字符跨 chunk 也要拼对；CRLF 去掉 \r
 {
@@ -48,6 +51,9 @@ const env = { PROVIDER: "mock" };
 const options = resolveHostOptions({}, env, cwd);
 assert.deepEqual(options.api, { provider: "mock" });
 assert.equal(options.model, "mock");
+// 没加 --confirm-dangerous 时没有这个键；加了就带上 true
+assert.ok(!("confirmDangerous" in options));
+assert.equal(resolveHostOptions({ confirmDangerous: true }, env, cwd).confirmDangerous, true);
 
 // session 路径优先级：--session > --session-dir > MINI_PI_SESSION_DIR > <cwd>/.sessions
 assert.ok(options.sessionPath.startsWith(join(cwd, ".sessions") + "/"));

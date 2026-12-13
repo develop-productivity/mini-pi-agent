@@ -9,6 +9,7 @@ import { createSession } from "../runtime/sdk.ts";
 import type { CodingAgentSession } from "../runtime/coding-agent-session.ts";
 import type { HostOptions } from "./types.ts";
 import type { HostArgs } from "./args.ts";
+import { createPermissionGate } from "../permissions/permission-gate.ts";
 
 /** 没设 MODEL 时的默认模型。只给能确定模型名的 provider 设默认值，其他的必须显式指定。 */
 const DEFAULT_MODELS: Record<string, string> = {
@@ -52,7 +53,7 @@ export function resolveHostOptions(
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const sessionPath = args.session ? resolve(cwd, args.session) : join(sessionDir, `${stamp}.jsonl`);
     const contextWindow = parseContextWindow(env[ENV_CONTEXT_WINDOW]);
-    return { cwd, api, model, sessionPath, ...(contextWindow !== undefined ? { contextWindow } : {}) };
+    return { cwd, api, model, sessionPath, ...(contextWindow !== undefined ? { contextWindow } : {}), ...(args.confirmDangerous ? { confirmDangerous: true } : {}) };
 }
 
 export async function createHostSession(options: HostOptions): Promise<CodingAgentSession> {
@@ -67,6 +68,8 @@ export async function createHostSession(options: HostOptions): Promise<CodingAge
         onListenerError: (error, event) => {
             process.stderr.write(`[listener error on ${event.type}] ${String(error)}\n`);
         },
+        // 权限确认默认不装（和 pi 一样）；装上后没有 UI 的模式会直接拦截危险命令
+        ...(options.confirmDangerous ? { toolHooks: [createPermissionGate()] } : {}),
     });
     return session;
 }

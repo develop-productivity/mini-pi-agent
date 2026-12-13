@@ -36,6 +36,8 @@ export interface HostOptions {
     model: string;
     /** 模型的上下文窗口（token），来自 MINI_PI_CONTEXT_WINDOW；没设时用 SDK 的默认值。 */
     contextWindow?: number;
+    /** 来自 --confirm-dangerous：为 true 时给 session 装上权限确认 extension（createPermissionGate）。 */
+    confirmDangerous?: boolean;
     // 其他 Host 配置
 }
 
