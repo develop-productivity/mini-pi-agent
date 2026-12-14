@@ -1,39 +1,91 @@
+/**
+ * 读取 MCP 配置文件（格式参考 pi：{ "mcpServers": { "<name>": { command, args, env, cwd, timeout } } }）。
+ * 不打印、不抛错：问题放进 diagnostics，由调用方决定怎么显示（rpc 模式下 stdout 只能有协议数据）。
+ * 设计见 docs/designs/2026-12-13-mcp-integration.md 第 2 节。
+ */
 import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import type { McpConfig, McpServerConfig } from "./types.ts";
 
-function isValidServerConfig(v: unknown): v is McpServerConfig {
-    if (typeof v !== "object" || v === null) return false;
-    const c = v as Record<string, unknown>;
-    if (typeof c.command !== "string") return false;
-    if (c.args !== undefined && !Array.isArray(c.args)) return false;
-    if (c.args && !(c.args as unknown[]).every(a => typeof a === "string")) return false;
-    return true;
+/** server 名只能包含字母、数字、_、-（和 pi 一致）。 */
+const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
+
+export interface LoadMcpConfigResult {
+    /** null：文件不存在。是不是错误由调用方决定（显式指定的文件不存在是错误，默认位置不存在是正常情况）。 */
+    config: McpConfig | null;
+    diagnostics: string[];
 }
 
-export async function loadMcpConfig(path: string): Promise<McpConfig> {
-    try {
-        const text = await readFile(path, "utf8");
-        const data = JSON.parse(text);
-        if (typeof data !== "object" || data === null || typeof data.servers !== "object") {
-            console.warn(`[mcp] ${path}: expected { servers: {...} }`);
-            return { servers: {} };
-        }
-        const servers: Record<string, McpServerConfig> = {};
-        for (const [name, cfg] of Object.entries(data.servers as Record<string, unknown>)) {
-            if (isValidServerConfig(cfg)) {
-                servers[name] = cfg;
-            } else {
-                console.warn(`[mcp] ${path}: invalid config for server "${name}", skipped`);
-            }
-        }
-        return { servers };
-    } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") {
-            console.log(`[mcp] ${path} not found, no MCP servers configured`);
-        } else {
-            console.warn(`[mcp] cannot load ${path}:`, err);
-        }
-        return { servers: {} };
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** 检查一个 server 的配置：合法就返回整理好的配置，不合法返回原因。 */
+function parseServerConfig(value: unknown, baseDir: string): McpServerConfig | string {
+    if (!isRecord(value)) return "配置必须是对象";
+    const { command, args, env, cwd, timeout } = value;
+    if (typeof command !== "string" || command.trim() === "") return "command 必须是非空字符串";
+    if (args !== undefined && !isStringArray(args)) return "args 必须是字符串数组";
+    if (env !== undefined && !(isRecord(env) && Object.values(env).every((v) => typeof v === "string"))) {
+        return "env 必须是值为字符串的对象";
     }
+    if (cwd !== undefined && typeof cwd !== "string") return "cwd 必须是字符串";
+    if (timeout !== undefined && !(typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0)) {
+        return "timeout 必须是正数（秒）";
+    }
+    return {
+        command,
+        ...(args !== undefined ? { args } : {}),
+        ...(env !== undefined ? { env: env as Record<string, string> } : {}),
+        // 相对路径按配置文件所在目录解析，而不是按启动时的当前目录：同一份配置在哪里启动都指向同一个地方
+        ...(cwd !== undefined ? { cwd: resolve(baseDir, cwd) } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
+    };
+}
+
+export async function loadMcpConfig(path: string): Promise<LoadMcpConfigResult> {
+    let text: string;
+    try {
+        text = await readFile(path, "utf8");
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: null, diagnostics: [] };
+        return { config: { mcpServers: {} }, diagnostics: [`[mcp] 无法读取 ${path}：${error instanceof Error ? error.message : String(error)}`] };
+    }
+
+    let data: unknown;
+    try {
+        data = JSON.parse(text);
+    } catch (error) {
+        return { config: { mcpServers: {} }, diagnostics: [`[mcp] ${path} 不是合法的 JSON：${error instanceof Error ? error.message : String(error)}`] };
+    }
+    if (!isRecord(data) || !isRecord(data.mcpServers)) {
+        return { config: { mcpServers: {} }, diagnostics: [`[mcp] ${path}：应为 { "mcpServers": { ... } }`] };
+    }
+
+    const diagnostics: string[] = [];
+    const mcpServers: Record<string, McpServerConfig> = {};
+    /** 只差 - 和 _ 的名字算同一个：工具名里 - 会换成 _，两个 server 的工具会撞名。 */
+    const seen = new Map<string, string>();
+    const baseDir = dirname(resolve(path));
+    for (const [name, value] of Object.entries(data.mcpServers)) {
+        if (!SERVER_NAME.test(name)) {
+            diagnostics.push(`[mcp] ${path}：server 名 "${name}" 只能包含字母、数字、_、-，已跳过`);
+            continue;
+        }
+        const key = name.replace(/-/g, "_");
+        const previous = seen.get(key);
+        if (previous !== undefined) {
+            diagnostics.push(`[mcp] ${path}：server 名 "${name}" 和 "${previous}" 只差 - / _，算同一个，已跳过`);
+            continue;
+        }
+        const parsed = parseServerConfig(value, baseDir);
+        if (typeof parsed === "string") {
+            diagnostics.push(`[mcp] ${path}：server "${name}" 的配置无效（${parsed}），已跳过`);
+            continue;
+        }
+        seen.set(key, name);
+        mcpServers[name] = parsed;
+    }
+    return { config: { mcpServers }, diagnostics };
 }

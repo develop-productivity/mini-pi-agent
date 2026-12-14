@@ -34,7 +34,8 @@ async function main(): Promise<number> {
     }
 
     const options = resolveHostOptions(args);
-    const session = await createHostSession(options);
+    const host = await createHostSession(options);
+    const { session } = host;
     try {
         switch (mode) {
             case "interactive":
@@ -47,7 +48,7 @@ async function main(): Promise<number> {
                 return 0;
         }
     } finally {
-        await session.dispose();
+        await host.dispose(); // 连同 MCP server 子进程一起关掉
     }
 }
 

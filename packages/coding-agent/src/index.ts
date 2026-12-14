@@ -8,6 +8,7 @@ export * from "./mcp/types.ts";
 export * from "./mcp/client.ts";
 export * from "./mcp/loader.ts";
 export * from "./mcp/adapter.ts";
+export * from "./mcp/connect.ts";
 export * from "./runtime/sdk.ts";
 export type { CodingAgentSession } from "./runtime/coding-agent-session.ts";
 export type { AgentSessionEvent, SessionEventListener, SessionListenerErrorHandler } from "./runtime/types.ts";

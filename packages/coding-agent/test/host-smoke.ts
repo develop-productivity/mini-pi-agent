@@ -23,6 +23,8 @@ assert.throws(() => parseHostArgs(["--mode"]), /需要一个值/);
 assert.deepEqual(parseHostArgs(["--confirm-dangerous"]), { confirmDangerous: true });
 // 开关不带值：后面的消息不能被吃掉
 assert.deepEqual(parseHostArgs(["--mode", "print", "--confirm-dangerous", "hi"]), { mode: "print", confirmDangerous: true, messages: ["hi"] });
+assert.deepEqual(parseHostArgs(["--mcp-config", "m.json", "--mode", "rpc"]), { mcpConfig: "m.json", mode: "rpc" });
+assert.throws(() => parseHostArgs(["--mcp-config"]), /需要一个值/);
 
 // rpc 的 JSONL：只按 \n 切分，字符串里的 U+2028 不能断行；多字节字符跨 chunk 也要拼对；CRLF 去掉 \r
 {

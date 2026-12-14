@@ -22,12 +22,22 @@ export interface ToolCallResult {
     isError?: boolean;
 }
 
-// 配置文件类型
+// 配置文件类型（格式和 pi 一致：{ "mcpServers": { "<name>": { ... } } }）
 export interface McpServerConfig {
     command: string;
     args?: string[];
+    /** 合并到当前环境变量之上传给子进程。 */
     env?: Record<string, string>;
+    /** 子进程的工作目录；配置文件里的相对路径按配置文件所在目录解析。 */
+    cwd?: string;
+    /** 每个请求的超时（秒），默认 60。 */
+    timeout?: number;
 }
 export interface McpConfig {
-    servers: Record<string, McpServerConfig>;
+    mcpServers: Record<string, McpServerConfig>;
+}
+
+export interface McpClientOptions {
+    /** 需要报告的情况（server 退出、收到看不懂的消息）；不传就不报告。不能直接打印：rpc 模式下 stdout 只能有协议数据。 */
+    onDiagnostic?: (message: string) => void;
 }

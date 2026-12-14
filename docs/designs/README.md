@@ -13,3 +13,4 @@
 | 11-30 | [上下文压缩](2026-11-30-context-compaction.md) | 用户已确认，已完成 |
 | 12-08 | [工具调用前后的 hook](2026-12-08-tool-call-hooks.md) | 用户已确认，第 1、2 步已完成 |
 | 12-12 | [权限确认插件（permission gate）](2026-12-12-permission-gate.md) | 用户已确认，已完成，两轮审查结束 |
+| 12-13 | [接入 MCP 工具](2026-12-13-mcp-integration.md) | 用户已确认，已完成，待审查 |

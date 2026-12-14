@@ -3,6 +3,7 @@
  * 只负责把命令行参数和环境变量转成显式参数：provider / model / session 文件 → 调用 SDK 的 createSession()。
  * 真正的组装（streamFn、工具、Agent、SessionStorage）在 runtime/sdk.ts。
  */
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { apiConfigFromEnv } from "@mini-pi/ai";
 import { createSession } from "../runtime/sdk.ts";
@@ -10,6 +11,9 @@ import type { CodingAgentSession } from "../runtime/coding-agent-session.ts";
 import type { HostOptions } from "./types.ts";
 import type { HostArgs } from "./args.ts";
 import { createPermissionGate } from "../permissions/permission-gate.ts";
+import { createBuiltinTools } from "../tools/builtin.ts";
+import { loadMcpConfig } from "../mcp/loader.ts";
+import { connectMcpServers, type McpConnection } from "../mcp/connect.ts";
 
 /** 没设 MODEL 时的默认模型。只给能确定模型名的 provider 设默认值，其他的必须显式指定。 */
 const DEFAULT_MODELS: Record<string, string> = {
@@ -38,11 +42,13 @@ function parseContextWindow(raw: string | undefined): number | undefined {
  * provider 配置在这里解析一次，之后显示和连接都用 options.api。
  *
  * session 文件的优先级：--session <path> > --session-dir <dir> > $MINI_PI_SESSION_DIR > <cwd>/.sessions
+ * MCP 配置：--mcp-config <path> > <home>/.mini-pi/mcp.json（不读项目里的配置，见 MCP 设计的用户决定第 1 条）
  */
 export function resolveHostOptions(
     args: HostArgs = {},
     env: NodeJS.ProcessEnv = process.env,
     cwd: string = process.cwd(),
+    home: string = homedir(),
 ): HostOptions {
     const api = apiConfigFromEnv(env);
     const model = env.MODEL || DEFAULT_MODELS[api.provider];
@@ -53,23 +59,72 @@ export function resolveHostOptions(
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const sessionPath = args.session ? resolve(cwd, args.session) : join(sessionDir, `${stamp}.jsonl`);
     const contextWindow = parseContextWindow(env[ENV_CONTEXT_WINDOW]);
-    return { cwd, api, model, sessionPath, ...(contextWindow !== undefined ? { contextWindow } : {}), ...(args.confirmDangerous ? { confirmDangerous: true } : {}) };
+    const mcpConfig = args.mcpConfig
+        ? { path: resolve(cwd, args.mcpConfig), required: true }
+        : { path: join(home, ".mini-pi", "mcp.json"), required: false };
+    return { cwd, api, model, sessionPath, mcpConfig, ...(contextWindow !== undefined ? { contextWindow } : {}), ...(args.confirmDangerous ? { confirmDangerous: true } : {}) };
 }
 
-export async function createHostSession(options: HostOptions): Promise<CodingAgentSession> {
-    // 环境变量已经在 resolveHostOptions 里解析过；SDK 只接收显式参数
-    const { session } = await createSession({
-        model: options.model,
-        api: options.api,
-        cwd: options.cwd,
-        sessionPath: options.sessionPath,
-        // 只在设置了时传，没设的字段由 SDK 用默认值
-        ...(options.contextWindow !== undefined ? { compaction: { contextWindow: options.contextWindow } } : {}),
-        onListenerError: (error, event) => {
-            process.stderr.write(`[listener error on ${event.type}] ${String(error)}\n`);
+/** Host 持有的 session 和它启动的资源（MCP server 子进程）；退出时调用 dispose 一起清理。 */
+export interface HostSession {
+    session: CodingAgentSession;
+    /** 先 dispose session，再关闭 MCP client。 */
+    dispose(): Promise<void>;
+}
+
+export interface CreateHostSessionDeps {
+    /** MCP 的诊断信息写到哪；默认 stderr（rpc 模式下 stdout 只能有协议数据）。 */
+    onDiagnostic?: (message: string) => void;
+}
+
+/** 按配置连接 MCP server。没有配置文件时返回 undefined；显式指定的文件不存在时抛错。 */
+async function connectMcp(options: HostOptions, onDiagnostic: (message: string) => void): Promise<McpConnection | undefined> {
+    if (!options.mcpConfig) return undefined;
+    const { config, diagnostics } = await loadMcpConfig(options.mcpConfig.path);
+    for (const message of diagnostics) onDiagnostic(message);
+    if (config === null) {
+        if (options.mcpConfig.required) throw new Error(`--mcp-config 指定的文件不存在：${options.mcpConfig.path}`);
+        return undefined; // 默认位置没有配置：不用 MCP
+    }
+    if (Object.keys(config.mcpServers).length === 0) return undefined;
+    const connection = await connectMcpServers(config, { onDiagnostic });
+    for (const message of connection.diagnostics) onDiagnostic(message);
+    return connection;
+}
+
+export async function createHostSession(options: HostOptions, deps: CreateHostSessionDeps = {}): Promise<HostSession> {
+    const onDiagnostic = deps.onDiagnostic ?? ((message: string) => process.stderr.write(`${message}\n`));
+    // MCP 不进 SDK 的默认组装（参考 pi）：Host 连接 server，再把工具经 tools 参数交给 SDK
+    const mcp = await connectMcp(options, onDiagnostic);
+    let session: CodingAgentSession;
+    try {
+        ({ session } = await createSession({
+            model: options.model,
+            api: options.api,
+            cwd: options.cwd,
+            // 传了 tools 就不再用 SDK 的默认值，所以内置工具要自己带上
+            ...(mcp ? { tools: [...createBuiltinTools({ cwd: options.cwd }), ...mcp.tools] } : {}),
+            sessionPath: options.sessionPath,
+            // 只在设置了时传，没设的字段由 SDK 用默认值
+            ...(options.contextWindow !== undefined ? { compaction: { contextWindow: options.contextWindow } } : {}),
+            onListenerError: (error, event) => {
+                process.stderr.write(`[listener error on ${event.type}] ${String(error)}\n`);
+            },
+            // 权限确认默认不装（和 pi 一样）；装上后没有 UI 的模式会直接拦截危险命令
+            ...(options.confirmDangerous ? { toolHooks: [createPermissionGate()] } : {}),
+        }));
+    } catch (error) {
+        await mcp?.close(); // session 没建起来：已经启动的 MCP 子进程也要关掉
+        throw error;
+    }
+    return {
+        session,
+        dispose: async () => {
+            try {
+                await session.dispose();
+            } finally {
+                await mcp?.close();
+            }
         },
-        // 权限确认默认不装（和 pi 一样）；装上后没有 UI 的模式会直接拦截危险命令
-        ...(options.confirmDangerous ? { toolHooks: [createPermissionGate()] } : {}),
-    });
-    return session;
+    };
 }

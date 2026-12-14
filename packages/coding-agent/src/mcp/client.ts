@@ -12,7 +12,9 @@ import type {
     McpToolDef,
     ToolsListResult,
     ToolCallResult,
-    McpServerConfig } from "./types.ts"
+    McpServerConfig,
+    McpClientOptions
+} from "./types.ts"
 
 function parseIncoming(text: string): JsonRpcIncomingMessage | null {
     let obj: unknown;
@@ -38,33 +40,46 @@ export class McpClient {
     private child: ChildProcess | null = null;
     private buffer = "";
     private nextId = 1;
+    private onDiagnostic?: (message: string) => void
+    /** 正在主动关闭：之后子进程退出是预期内的，不报告。 */
+    private closing = false;
     private pending = new Map<number, {
         resolve: (v: unknown) => void;
         reject: (e: Error) => void;
     }>();
     private config: McpServerConfig;
 
-    constructor(name: string, config: McpServerConfig) {
+    constructor(name: string, config: McpServerConfig, options: McpClientOptions = {}) {
         this.name = name;
         this.config = config;
+        this.onDiagnostic = options.onDiagnostic
     }
     // 生命周期
     async start(): Promise<void> {
-        // 1. spawn 子进程,pipe stdin/stdout,inherit stderr
-        this.child = spawn(this.config.command, this.config.args ?? [], { stdio: ["pipe", "pipe", "inherit"] })
+        this.child = spawn(
+            this.config.command, this.config.args ?? [], 
+            { 
+                stdio: ["pipe", "pipe", "inherit"], 
+                env: { ...process.env, ...this.config.env }, // 两个合并，后面的覆盖前面的
+                cwd: this.config.cwd //spawn 收到 undefined 时会用当前目录
+            }
+        )
         if (!this.child.stdin || !this.child.stdout) {
             throw new Error("stdio pipes not created");
         }
-        // 2. 注册 stdout on("exit")
-        this.child?.on("exit", (code) => {
-            console.warn(`[mcp:${this.name}] server exited with code ${code}`);
-            // 未完成的 pending 全部 reject,避免调用方 await 永远挂
-            for (const [id, p] of this.pending) {
-                p.reject(new Error(`[mcp:${this.name}] server exited unexpectedly`));
-            }
-            this.pending.clear();
-            this.child = null;   // 标记已死
-        })
+        // 2. 子进程退出：未完成的请求全部失败，避免调用方一直等。主动 close() 引起的退出不报告
+        this.child.on("exit", (code, signal) => {
+            if (this.closing) return;
+            const message = `[mcp:${this.name}] server exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`;
+            this.onDiagnostic?.(message);
+            this.failAll(message);
+        });
+        // spawn 失败（命令不存在、没有执行权限）不会抛异常，而是发出 error 事件；没人监听时 Node 会直接退出进程
+        this.child.on("error", (error) => {
+            const message = `[mcp:${this.name}] failed to start "${this.config.command}": ${error.message}`;
+            this.onDiagnostic?.(message);
+            this.failAll(message);
+        });
         // 3. 注册 stdout on("data") handler → 调 this.onData
         // 最常见的坑。规则:方法要作为 callback 传给 event emitter / setTimeout / promise then 时,必须捕获 this——用箭头函数或 bind。
         this.child.stdout!.on("data", (chunk) => this.onData(chunk));
@@ -79,14 +94,18 @@ export class McpClient {
         this.started = true
     }
 
+    /** 结束子进程，等它真正退出再返回（2 秒内不退出就强制结束）。 */
     async close(): Promise<void> {
         if (!this.child) return;
-        // reject 里面所有的 pending
-        for (const [id, p] of this.pending) {
-            p.reject(new Error(`[mcp:${this.name}] client closing`));
-        }
-        this.pending.clear();
-        this.child.kill("SIGTERM");
+        this.closing = true;
+        const child = this.child;
+        this.failAll(`[mcp:${this.name}] client closing`);
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        child.kill("SIGTERM");
+        const force = setTimeout(() => child.kill("SIGKILL"), 2000);
+        await exited;
+        clearTimeout(force);
     }
     killSync(): void {
         if (this.child) {
@@ -108,34 +127,56 @@ export class McpClient {
             signal
         ) as ToolCallResult;
         // 扁平化 content 数组到字符串
-        return result.content
+        const text = result.content
             .map(c => c.type === "text" ? c.text : `[${c.type}]`)
             .join("\n");
+        if(result.isError) throw new Error(text)
+        return text
     }
 
     // 私有辅助
+    /** 所有等待中的请求按同一个原因失败，并标记子进程不可用（之后的请求直接失败）。 */
+    private failAll(message: string): void {
+        for (const p of this.pending.values()) p.reject(new Error(message));
+        this.pending.clear();
+        this.child = null;
+    }
+
     private request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown> {
-        // 和你现在的 request 一样,只是用 this.pending / this.nextId / this.send
+        if(!this.child) {
+            return Promise.reject(new Error(`[mcp:${this.name}] not connected`));
+        }
         if (signal?.aborted) {
-            return Promise.reject(new Error("request aborted"));
+            return Promise.reject(new Error(`[mcp:${this.name}] ${method} aborted`));
         }
         return new Promise((resolve, reject) => {
             const id = this.nextId++;
+            const timeoutMs = (this.config.timeout ?? 60) * 1000;
+            // 三种结局（回应、abort、超时）谁先到谁赢；赢的一方把三处登记一起撤销
+            const cleanup = () => {
+                this.pending.delete(id);
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`[mcp:${this.name}] ${method} timed out after ${timeoutMs}ms`));
+            }, timeoutMs);
             const onAbort = () => {
-                this.pending.delete(id);          // 只删这一条
-                reject(new Error("request aborted"));
+                cleanup();
+                reject(new Error(`[mcp:${this.name}] ${method} aborted`));
             };
-            signal?.addEventListener("abort", onAbort, { once: true })
-             // 包一层：真正 resolve/reject 之前，先把 abort 监听器摘掉
-            const settledResolve = (v: unknown) => {
-                signal?.removeEventListener("abort", onAbort);
-                resolve(v);
-            };
-            const settledReject = (e: Error) => {
-                signal?.removeEventListener("abort", onAbort);
-                reject(e);
-            };
-            this.pending.set(id, { resolve: settledResolve, reject: settledReject });
+            signal?.addEventListener("abort", onAbort, { once: true });
+            this.pending.set(id, {
+                resolve: (v) => {
+                    cleanup();
+                    resolve(v);
+                },
+                reject: (e) => {
+                    cleanup();
+                    reject(e);
+                },
+            });
             this.send({ jsonrpc: "2.0", id, method, params });
         });
     }
@@ -161,7 +202,7 @@ export class McpClient {
 
             const msg = parseIncoming(line);
             if (!msg) {
-                console.warn(`[mcp:${this.name}] bad msg:`, line);
+                this.onDiagnostic?.(`[mcp:${this.name}] bad msg:  ${line.slice(0, 200)}`);
                 continue;
             }
             
@@ -174,7 +215,7 @@ export class McpClient {
         if ("id" in msg) {
             const p = this.pending.get(msg.id);
             if (!p) {
-                console.warn(`[mcp:${this.name}] orphan response id=${msg.id}`);
+                this.onDiagnostic?.(`[mcp:${this.name}] orphan response id=${msg.id}`);
                 return;
             }
             this.pending.delete(msg.id);

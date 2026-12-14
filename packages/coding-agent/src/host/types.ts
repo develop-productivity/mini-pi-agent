@@ -38,6 +38,12 @@ export interface HostOptions {
     contextWindow?: number;
     /** 来自 --confirm-dangerous：为 true 时给 session 装上权限确认 extension（createPermissionGate）。 */
     confirmDangerous?: boolean;
+    /**
+     * MCP 配置文件：--mcp-config 指定的（required: true，不存在就报错），
+     * 或者默认位置 ~/.mini-pi/mcp.json（required: false，不存在就不连接 MCP）。
+     * 没有这个键时不连接 MCP（直接构造 HostOptions 的测试、只用来显示信息的地方不需要它）。
+     */
+    mcpConfig?: { path: string; required: boolean };
     // 其他 Host 配置
 }
 

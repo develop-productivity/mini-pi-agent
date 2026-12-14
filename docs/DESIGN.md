@@ -72,11 +72,10 @@ mini-pi-agent/
 │       ├── extensions/           # 给 extension 的能力：ExtensionUI、ExtensionBindings
 │       ├── permissions/          # 权限确认 extension（默认不装）
 │       ├── sandbox/              # path.ts / bash.ts
-│       └── mcp/                  # client / loader / adapter
+│       └── mcp/                  # client / loader / adapter / connect（Host 按配置接入）
 ├── demo/                         # 单文件 demo，不依赖任何包
 ├── packages/*/test/              # 包内 smoke
 ├── scripts/smoke.ts              # 跨包冒烟测试
-├── .mcp.json                     # 可选配置
 ├── .env.example
 ├── package.json                  # workspaces
 └── tsconfig.json
@@ -127,7 +126,7 @@ mini-pi-agent/
     └── edit_file   → sandbox/path.ts（路径约束）
 
 插件工具 (plugins/)
-    ├── MCP server  → mcp.ts 加载 .mcp.json，每个 server 的 tool 注册为 Tool
+    ├── MCP server  → mcp/ 按 ~/.mini-pi/mcp.json（或 --mcp-config）连接，每个 server 的 tool 包装成 Tool，由 Host 经 tools 传给 SDK
     └── Skills      → skills.ts 加载 skills/*.md，read_skill 注册为 Tool
 
     ↓ 全部归一成同一个 Tool 接口 ↓

@@ -19,7 +19,7 @@
 | `@mini-pi/coding-agent` sandbox | 基础完成 | 路径约束，以及 bash 超时、输出上限和进程树终止 |
 | `@mini-pi/coding-agent` session | 基础完成 | `message_end` 写 JSONL，重开时 `buildContext` 恢复历史，`dispose()`；手动压缩 `compact()`；向 Agent 只订阅一次并转发事件；由 session smoke 覆盖 |
 | `@mini-pi/coding-agent` SDK | 基础完成 | `createSession()` 只用显式参数组装；Host 的 bootstrap 负责把环境变量转成参数；ai 的 `apiConfigFromEnv` 是唯一读 provider 环境变量的地方 |
-| `@mini-pi/coding-agent` MCP | 代码已迁移 | 已纳入 typecheck，尚未接入 Agent 和 CLI |
+| `@mini-pi/coding-agent` MCP | 完成 | stdio 客户端、`~/.mini-pi/mcp.json` 或 `--mcp-config`，由 Host 接入；见[设计](designs/2026-12-13-mcp-integration.md) |
 | `@mini-pi/coding-agent` 上下文压缩 | 完成 | 手动（`/compact`、rpc `compact`）+ 每轮结束后按阈值自动压缩；`MINI_PI_CONTEXT_WINDOW`；见[设计](designs/2026-11-30-context-compaction.md) |
 | 包内与跨包 smoke | 完成 | ai、agent、coding-agent 各自 smoke，根级验证三包协作 |
 
@@ -31,8 +31,10 @@
 4. ~~将 session 接入 Agent，验证 JSONL 恢复和 context 构建。~~ 已完成，见 `test/session-smoke.ts`。
 5. ~~Host 运行模式~~ 已完成（[设计](designs/2026-11-22-host-modes.md)）：interactive、print（text 输出，失败时非 0 退出码）、rpc（prompt / steer / follow_up / abort / clear_queue / get_state / set_model）都已可用；print 的 json 输出未做。
 6. ~~Host 端流式渲染~~ 已完成（renderer 接 `message_update.delta`）。上下文压缩按[设计](designs/2026-11-30-context-compaction.md)分 6 步实现：第 1 步（usage 放到 `AssistantMessage` 上）、第 2 步（token 估算、阈值、`prepareCompaction`）、第 3 步（`serializeConversation`、`generateSummary`）、第 4 步（`Agent.replaceMessages`、`buildContext` 修正、`session.compact()` 和压缩事件、session 事件转发、interactive 的 `/compact`，[审查](reviews/2026-12-06-context-compaction-step4.md)）、第 5 步（每轮结束后按阈值自动压缩、`MINI_PI_CONTEXT_WINDOW`、`createSession({ compaction })`）已完成，由 compaction / session / sdk / host / agent smoke 覆盖；第 6 步（rpc 的 `compact` 命令；压缩期间拒绝 prompt / compact，steer / follow_up 缓存到压缩结束后自动发出；`get_state` 增加 `isCompacting`）已完成，由 rpc smoke 覆盖。上下文压缩全部完成。
-7. 实现 hooks、权限弹窗和 MCP/Skill 工具注册。工具调用前后的 hook 按[设计](designs/2026-12-08-tool-call-hooks.md)分步实现：第 1 步（agent 层的 `beforeToolCall` / `afterToolCall`）、第 2 步（coding-agent 的 `ToolHooks`、`composeToolHooks`、`createSession({ toolHooks })`）已完成，由 loop smoke、tool hooks smoke 覆盖。核心不内置权限、plan mode、subagent（参考 pi，见[决定](decisions/2026-12-12-core-scope-like-pi.md)）；权限确认插件按[设计](designs/2026-12-12-permission-gate.md)完成第 1–5 步：`isDangerousCommand` / `createPermissionGate`（Allow once / Always allow (this session) / Deny）、`ExtensionUI`（confirm / select）和 `session.bindExtensions`、`--confirm-dangerous`（默认不装）、interactive 的对话框、rpc 的 `extension_ui_request` / `extension_ui_response`；由 permission gate、tool hooks、host、interactive dialog、rpc dialog smoke 覆盖，两轮审查结束（[记录](reviews/2026-12-13-permission-gate.md)）。之后：MCP/Skill 工具注册；让 extension 注册工具并拿到 ctx（question 工具需要）。
+7. 实现 hooks、权限弹窗和 MCP/Skill 工具注册。工具调用前后的 hook 按[设计](designs/2026-12-08-tool-call-hooks.md)分步实现：第 1 步（agent 层的 `beforeToolCall` / `afterToolCall`）、第 2 步（coding-agent 的 `ToolHooks`、`composeToolHooks`、`createSession({ toolHooks })`）已完成，由 loop smoke、tool hooks smoke 覆盖。核心不内置权限、plan mode、subagent（参考 pi，见[决定](decisions/2026-12-12-core-scope-like-pi.md)）；权限确认插件按[设计](designs/2026-12-12-permission-gate.md)完成第 1–5 步：`isDangerousCommand` / `createPermissionGate`（Allow once / Always allow (this session) / Deny）、`ExtensionUI`（confirm / select）和 `session.bindExtensions`、`--confirm-dangerous`（默认不装）、interactive 的对话框、rpc 的 `extension_ui_request` / `extension_ui_response`；由 permission gate、tool hooks、host、interactive dialog、rpc dialog smoke 覆盖，两轮审查结束（[记录](reviews/2026-12-13-permission-gate.md)）。MCP 按[设计](designs/2026-12-13-mcp-integration.md)完成第 1–4 步（stdio、`mcpServers` 配置、`connectMcpServers`、`--mcp-config`），由 mcp client / connect smoke 覆盖，待审查；工具边界审查第 5 条和建议第 9 条随之解决。之后：Skill。
 8. ~~完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。~~ 已完成：typecheck 出错时 CI 失败。
+9. extension 注册工具，并让工具拿到 ctx（参考 pi 的 `pi.registerTool`）：工具的 `execute` 能用 `ctx.ui` 等宿主能力；第一个用例是 question 工具——模型给出问题和候选项，用户选择后作为工具结果返回（复用 `ExtensionUI.select`；没有 UI 时返回错误结果）。会改 agent 层 `Tool` 接口和 coding-agent 的边界，需要先写设计。
+10. TUI 宿主（参考 pi 的 interactive TUI）：全屏界面、流式渲染、状态栏（`AgentUI.setStatus` 已留接口）；对话框用上下键选择列表代替输入编号。需要先写设计（终端 UI 库的选择、和现有 interactive / rpc 的关系）。
 
 ### 下一阶段设计焦点
 
@@ -61,7 +63,7 @@
 
 ### 审查遗留
 
-- 工具边界审查第 1、2、3、5 条已裁决，见[决定](decisions/2026-12-07-review-leftovers.md)；第 5 条（MCP 命令不存在时崩溃）随第 7 步接入 MCP 处理。
+- 工具边界审查第 1、2、3、5 条已裁决，见[决定](decisions/2026-12-07-review-leftovers.md)；第 5 条（MCP 命令不存在时崩溃）和建议第 9 条（`env`、`isError`）已随 MCP 接入修复。
 - 根 CLI/TUI 脚本由用户本人补回。
 - 第 8–10 条建议仍待决定。
 
