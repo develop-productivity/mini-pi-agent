@@ -4,7 +4,7 @@
  * 设计见 docs/designs/2026-12-13-mcp-integration.md 第 2–4 节。
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,16 +33,19 @@ try {
     // 文件不存在：config 为 null，没有诊断（是不是错误由调用方决定）
     assert.deepEqual(await loadMcpConfig(join(dir, "missing.json")), { config: null, diagnostics: [] });
 
-    // 不是 JSON、格式不对：没有 server，有一条诊断；不抛错
+    // 整个文件不能用（不是 JSON、格式不对、是个目录）：config 为 null，原因在 error；不抛错
+    mkdirSync(join(dir, "a-directory"));
     for (const [name, content, pattern] of [
         ["bad.json", "{ not json", /不是合法的 JSON/],
         ["old.json", { servers: { a: { command: "x" } } }, /mcpServers/], // 旧格式
         ["array.json", { mcpServers: [] }, /mcpServers/],
+        ["a-directory", null, /无法读取/],
     ] as const) {
-        const result = await loadMcpConfig(writeConfig(name, content));
-        assert.deepEqual(result.config, { mcpServers: {} }, name);
-        assert.equal(result.diagnostics.length, 1, name);
-        assert.match(result.diagnostics[0]!, pattern, name);
+        const path = content === null ? join(dir, name) : writeConfig(name, content);
+        const result = await loadMcpConfig(path);
+        assert.equal(result.config, null, name);
+        assert.match(result.error ?? "", pattern, name);
+        assert.deepEqual(result.diagnostics, [], name);
     }
 
     // 合法的保留，不合法的跳过并逐条说明；cwd 按配置文件所在目录解析
@@ -117,9 +120,8 @@ try {
         // 关闭后工具调用失败（子进程已结束），而不是挂住或崩溃
         await assert.rejects(connection.tools[0]!.execute({ text: "after" }, { signal: new AbortController().signal } as never), /not connected/);
         // 主动关闭不算“server 意外退出”
-        // （"dies" 是真的意外退出，会报告；连上的 server 被 close 结束时不报告）
-        const connected = live.filter((m) => !m.startsWith("[mcp:dies]") && !m.startsWith("[mcp:missing]"));
-        assert.deepEqual(connected, [], "close 不该报告退出");
+        // 启动失败只在 connection.diagnostics 里出现一次，不经 onDiagnostic 重复报告；连上的 server 被 close 结束时也不报告
+        assert.deepEqual(live, [], "onDiagnostic 不该收到启动失败或 close 引起的退出");
     }
 
     // 空配置：没有工具、没有诊断
@@ -178,11 +180,28 @@ try {
         mcpConfig,
     });
 
-    // 显式指定的文件不存在：报错；默认位置不存在：正常创建，没有 MCP
+    // 显式指定的文件不存在或整个不能用：报错；默认位置不存在：正常创建，没有 MCP；默认位置的文件写坏了：报告后照常创建
     await assert.rejects(createHostSession(hostOptions({ path: join(dir, "nope.json"), required: true })), /--mcp-config 指定的文件不存在/);
+    await assert.rejects(createHostSession(hostOptions({ path: join(dir, "bad.json"), required: true })), /不是合法的 JSON/);
     {
         const host = await createHostSession(hostOptions({ path: join(dir, "nope.json"), required: false }));
         await host.dispose();
+    }
+    {
+        const diagnostics: string[] = [];
+        const host = await createHostSession(hostOptions({ path: join(dir, "bad.json"), required: false }), { onDiagnostic: (m) => diagnostics.push(m) });
+        await host.dispose();
+        assert.ok(diagnostics.some((m) => m.includes("不是合法的 JSON")), JSON.stringify(diagnostics));
+    }
+
+    // session 创建失败（sessionPath 是个目录）：已经启动的 MCP 子进程要被关掉，不能留下
+    {
+        const pidFile = join(dir, "server.pid");
+        const configPath = writeConfig("pid-mcp.json", { mcpServers: { fake: fake({}, ["--pid-file", pidFile]) } });
+        const options = { ...hostOptions({ path: configPath, required: true }), sessionPath: join(dir, "a-directory") };
+        await assert.rejects(createHostSession(options, { onDiagnostic: () => {} }));
+        const pid = Number(readFileSync(pidFile, "utf8"));
+        assert.throws(() => process.kill(pid, 0), /ESRCH/, "MCP 子进程应该已经结束");
     }
 
     // 端到端：配置文件 → 连接 → 模型（mock 脚本）调用 MCP 工具；诊断交给 onDiagnostic，不写 stdout

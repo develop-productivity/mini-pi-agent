@@ -9,6 +9,8 @@ import type {
     JsonRpcResponse, 
     JsonRpcNotification,
     JsonRpcRequest,
+    JsonRpcServerRequest,
+    JsonRpcOutgoingResponse,
     McpToolDef,
     ToolsListResult,
     ToolCallResult,
@@ -21,15 +23,16 @@ function parseIncoming(text: string): JsonRpcIncomingMessage | null {
     try { obj = JSON.parse(text); } catch { return null; }
     if (typeof obj !== "object" || obj === null) return null;
     if (!("jsonrpc" in obj) || (obj as any).jsonrpc !== "2.0") return null;
-    // 是 response 还是 notification?
-    if ("id" in obj) {
-        // 简单校验:id 是数字
-        if (typeof (obj as any).id !== "number") return null;
-        return obj as JsonRpcResponse;
+    // 先看 method：有 method 的是 server 发来的请求（带 id）或通知（不带 id），不能当成响应
+    if ("method" in obj) {
+        if (typeof (obj as any).method !== "string") return null;
+        const id = (obj as any).id;
+        if (id === undefined) return obj as JsonRpcNotification;
+        if (typeof id !== "number" && typeof id !== "string") return null;
+        return obj as JsonRpcServerRequest;
     }
-    if ("method" in obj && typeof (obj as any).method === "string") {
-        return obj as JsonRpcNotification;
-    }
+    // 没有 method 的是响应：我们发出的请求 id 都是数字
+    if ("id" in obj && typeof (obj as any).id === "number") return obj as JsonRpcResponse;
     return null;
 }
 
@@ -67,18 +70,30 @@ export class McpClient {
         if (!this.child.stdin || !this.child.stdout) {
             throw new Error("stdio pipes not created");
         }
+        // 诊断只报告启动之后的问题：启动阶段的问题会让 start() reject，由调用方报告（避免同一件事报两次）
         // 2. 子进程退出：未完成的请求全部失败，避免调用方一直等。主动 close() 引起的退出不报告
         this.child.on("exit", (code, signal) => {
             if (this.closing) return;
             const message = `[mcp:${this.name}] server exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`;
-            this.onDiagnostic?.(message);
+            if (this.started) this.onDiagnostic?.(message);
             this.failAll(message);
         });
         // spawn 失败（命令不存在、没有执行权限）不会抛异常，而是发出 error 事件；没人监听时 Node 会直接退出进程
         this.child.on("error", (error) => {
             const message = `[mcp:${this.name}] failed to start "${this.config.command}": ${error.message}`;
-            this.onDiagnostic?.(message);
+            if (this.started) this.onDiagnostic?.(message);
             this.failAll(message);
+        });
+        // stdin 也是一个会发 error 的流：server 关掉了它的输入（或者已经死了、exit 事件还没到）时，
+        // 往里写会得到 EPIPE；没人监听同样会让整个进程退出。当成连接已断：请求全部失败，结束子进程
+        const child = this.child;
+        child.stdin!.on("error", (error) => {
+            if (this.closing || this.child !== child) return; // 已经在关闭或已经处理过
+            const message = `[mcp:${this.name}] connection to server lost: ${error.message}`;
+            if (this.started) this.onDiagnostic?.(message);
+            this.closing = true; // 之后的 exit 是我们结束它引起的，不再报告
+            this.failAll(message);
+            child.kill("SIGTERM");
         });
         // 3. 注册 stdout on("data") handler → 调 this.onData
         // 最常见的坑。规则:方法要作为 callback 传给 event emitter / setTimeout / promise then 时,必须捕获 this——用箭头函数或 bind。
@@ -185,10 +200,12 @@ export class McpClient {
         this.send({ jsonrpc: "2.0", method, params });
     }
 
-    private send(msg: JsonRpcRequest | JsonRpcNotification): void {
+    private send(msg: JsonRpcRequest | JsonRpcNotification | JsonRpcOutgoingResponse): void {
         // 和 send 一样,写 this.child!.stdin
-        const line = JSON.stringify(msg) + "\n";
-        this.child!.stdin!.write(line);
+        // 兜底：没有连接时什么都不做（调用方本该先检查；request 会先检查，回应 server 请求时也检查了）
+        const stdin = this.child?.stdin;
+        if (!stdin || stdin.destroyed) return;
+        stdin.write(JSON.stringify(msg) + "\n");
         // console.log(">>>", JSON.stringify(msg));
     }
     
@@ -211,7 +228,15 @@ export class McpClient {
     }
 
     private handleMessage(msg: JsonRpcIncomingMessage): void {
-        // console.log("<<<", JSON.stringify(msg, null, 2));
+        if ("method" in msg) {
+            // server 发来的请求要回应：只支持 ping，其余回“不支持”；通知（没有 id）暂时不处理。
+            // 连接已经断了（close 中、stdin 断开、exit 先于剩下的 stdout 数据）就不回应：没有地方可写
+            if ("id" in msg && this.child) {
+                if (msg.method === "ping") this.send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                else this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `method not supported: ${msg.method}` } });
+            }
+            return;
+        }
         if ("id" in msg) {
             const p = this.pending.get(msg.id);
             if (!p) {
@@ -222,6 +247,5 @@ export class McpClient {
             if (msg.error) p.reject(new Error(msg.error.message));
             else p.resolve(msg.result);
         }
-        // notification 暂时不处理
     }
 }

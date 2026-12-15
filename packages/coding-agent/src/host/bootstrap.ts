@@ -77,13 +77,19 @@ export interface CreateHostSessionDeps {
     onDiagnostic?: (message: string) => void;
 }
 
-/** 按配置连接 MCP server。没有配置文件时返回 undefined；显式指定的文件不存在时抛错。 */
+/**
+ * 按配置连接 MCP server。没有配置文件时返回 undefined。
+ * 显式指定（--mcp-config）的文件不存在或整个不能用时抛错；默认位置的文件不能用时只报告。
+ */
 async function connectMcp(options: HostOptions, onDiagnostic: (message: string) => void): Promise<McpConnection | undefined> {
     if (!options.mcpConfig) return undefined;
-    const { config, diagnostics } = await loadMcpConfig(options.mcpConfig.path);
+    const { config, error, diagnostics } = await loadMcpConfig(options.mcpConfig.path);
     for (const message of diagnostics) onDiagnostic(message);
     if (config === null) {
-        if (options.mcpConfig.required) throw new Error(`--mcp-config 指定的文件不存在：${options.mcpConfig.path}`);
+        if (options.mcpConfig.required) {
+            throw new Error(error ?? `--mcp-config 指定的文件不存在：${options.mcpConfig.path}`);
+        }
+        if (error) onDiagnostic(error); // 默认位置的文件写坏了：报告，不用 MCP
         return undefined; // 默认位置没有配置：不用 MCP
     }
     if (Object.keys(config.mcpServers).length === 0) return undefined;

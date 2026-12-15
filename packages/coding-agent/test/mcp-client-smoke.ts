@@ -105,6 +105,55 @@ try {
         await assert.rejects(client.callTool("echo", { text: "dead" }));
     });
 
+    // server 关掉了自己的 stdin（进程还活着）：再写入会 EPIPE。调用 reject，宿主不崩溃；报告一次，子进程被结束
+    await withClient(server({}, ["--close-stdin-after-list"]), async (client, diagnostics) => {
+        await client.listTools();
+        await new Promise((resolve) => setTimeout(resolve, 200)); // 等 server 真正关掉输入（否则这次写入可能先进了管道缓冲区）
+        // 断开可能由这次调用发现（EPIPE），也可能已经由回应 server 的 ping 发现：两种都必须是“连接断开”，不是“server 退出”
+        await assert.rejects(client.callTool("echo", { text: "x" }), /connection to server lost|not connected/);
+        await assert.rejects(client.callTool("echo", { text: "again" }), /not connected/);
+        assert.equal(diagnostics.filter((d) => d.includes("connection to server lost")).length, 1, JSON.stringify(diagnostics));
+        // 断开之后 server 还在发 ping（每 50ms 一个）：不回应、不崩溃
+        await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    // server 刚崩溃、exit 事件还没处理时紧接着再调用：同样不能因为 EPIPE 崩溃
+    for (const delay of [0, 30, 100]) {
+        await withClient(server(), async (client) => {
+            await assert.rejects(client.callTool("crash", {}));
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            await assert.rejects(client.callTool("echo", { text: "dead" }));
+        });
+    }
+
+    // server 在调用期间发来请求（ping），id 恰好和这次调用相同：要回应 ping，不能当成这次调用的结果
+    // timeout 设短：回应缺失时 fake server 不给结果，2 秒就失败，不用等默认的 60 秒
+    await withClient(server({ timeout: 2 }, ["--ping-during-call"]), async (client, diagnostics) => {
+        assert.equal(await client.callTool("echo", { text: "after ping" }), "echo: after ping");
+        assert.deepEqual(diagnostics, [], "不该出现 orphan response");
+    });
+
+    // server 发来客户端不支持的请求（字符串 id）：回 -32601，fake server 确认后才给结果
+    await withClient(server({ timeout: 2 }, ["--unknown-request-during-call"]), async (client) => {
+        assert.equal(await client.callTool("echo", { text: "after unknown" }), "echo: after unknown");
+    });
+
+    // 关闭过程中 server 发来请求（收到 SIGTERM 时先发 ping 再退出）：连接已断，不回应、不崩溃
+    for (let i = 0; i < 3; i++) {
+        const client = new McpClient("fake", server({}, ["--ping-on-sigterm"]));
+        await client.start();
+        await client.close();
+    }
+
+    // 启动失败只通过 start() 的 reject 报告，不再经 onDiagnostic 重复报告
+    {
+        const diagnostics: string[] = [];
+        const client = new McpClient("missing", { command: "mini-pi-no-such-command-xyz" }, { onDiagnostic: (m) => diagnostics.push(m) });
+        await assert.rejects(client.start());
+        await client.close();
+        assert.deepEqual(diagnostics, []);
+    }
+
     // close 之后再调用：reject，不崩溃
     {
         const client = new McpClient("fake", server());

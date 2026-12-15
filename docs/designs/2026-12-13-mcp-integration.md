@@ -1,6 +1,6 @@
 # 接入 MCP 工具
 
-2026-12-13 · AI 起草，用户拍板 · 已完成，待审查
+2026-12-13 · AI 起草，用户拍板 · 已完成，三轮审查结束
 
 ## 要解决什么
 
@@ -99,6 +99,7 @@ export async function connectMcpServers(config: McpConfig, options?: { onDiagnos
 - resources、server 发来的通知（工具列表变化、日志）、图片结果（仍然写成 `[image]`）。
 - `mini-pi mcp add/list` 命令和 `/mcp` 管理界面。
 - 让 extension 注册 MCP server（等 PROGRESS 第 9 步的 extension 注册工具）。
+- 已知限制（审查第 1 轮第 3–5 条，用户决定暂不处理）：超时或 abort 后不给 server 发 `notifications/cancelled`；子进程 stderr 直接继承，server 的日志会出现在终端里；启动连接 MCP 时没有进度提示，卡住的 server 最多让启动等 2 倍请求超时。
 
 ## 风险与回滚
 
@@ -141,3 +142,4 @@ export async function connectMcpServers(config: McpConfig, options?: { onDiagnos
 - 第 4 步（AI）：`--mcp-config <path>`；`HostOptions.mcpConfig`（`resolveHostOptions` 多一个 `home` 参数）；`createHostSession` 返回 `{ session, dispose }`，连接 MCP 后把内置工具和 MCP 工具一起经 `tools` 交给 SDK，session 创建失败时关闭 MCP；诊断默认写 stderr。`cli.ts` 退出时调用 `host.dispose()`。
 - 测试：`mcp-client-smoke`、`mcp-connect-smoke`（配置的各种错误、部分失败、重名 / 超长、经过 session 和经过 Host 的端到端调用、不留计时器）、host smoke 补参数解析。反向验证 10 处均能发现（其中“连接失败不关 client”“close 后报告退出”起初发现不了，补了“启动卡住”的 fake server 场景，并让 `close()` 等子进程退出后才能发现）。
 - 手动验证：高德地图 MCP（`npx -y @amap/amap-maps-mcp-server`）能连接、列出 12 个工具，schema 都能通过 executor 校验；用无效 key 调用时 `isError` 正确变成工具错误。
+- 审查第 1 轮（[记录](../reviews/2026-12-14-mcp-integration.md)）：stdin 的 EPIPE 不再让宿主崩溃；server 发来的请求不再当成响应（回应 ping）；启动失败不再重复报告；显式指定的配置文件整个不能用时报错；补了 session 创建失败时关闭 MCP 的测试。

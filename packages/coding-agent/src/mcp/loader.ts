@@ -11,8 +11,14 @@ import type { McpConfig, McpServerConfig } from "./types.ts";
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 
 export interface LoadMcpConfigResult {
-    /** null：文件不存在。是不是错误由调用方决定（显式指定的文件不存在是错误，默认位置不存在是正常情况）。 */
+    /**
+     * null：文件不存在，或者整个文件不能用（见 error）。
+     * 是不是错误由调用方决定：显式指定的文件不存在或不能用是错误；默认位置不存在是正常情况。
+     */
     config: McpConfig | null;
+    /** 整个文件不能用的原因（读不了、不是 JSON、没有 mcpServers）；文件不存在时没有。 */
+    error?: string;
+    /** 单个 server 的问题：跳过了哪些、为什么。 */
     diagnostics: string[];
 }
 
@@ -50,17 +56,17 @@ export async function loadMcpConfig(path: string): Promise<LoadMcpConfigResult> 
         text = await readFile(path, "utf8");
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: null, diagnostics: [] };
-        return { config: { mcpServers: {} }, diagnostics: [`[mcp] 无法读取 ${path}：${error instanceof Error ? error.message : String(error)}`] };
+        return { config: null, error: `[mcp] 无法读取 ${path}：${error instanceof Error ? error.message : String(error)}`, diagnostics: [] };
     }
 
     let data: unknown;
     try {
         data = JSON.parse(text);
     } catch (error) {
-        return { config: { mcpServers: {} }, diagnostics: [`[mcp] ${path} 不是合法的 JSON：${error instanceof Error ? error.message : String(error)}`] };
+        return { config: null, error: `[mcp] ${path} 不是合法的 JSON：${error instanceof Error ? error.message : String(error)}`, diagnostics: [] };
     }
     if (!isRecord(data) || !isRecord(data.mcpServers)) {
-        return { config: { mcpServers: {} }, diagnostics: [`[mcp] ${path}：应为 { "mcpServers": { ... } }`] };
+        return { config: null, error: `[mcp] ${path}：应为 { "mcpServers": { ... } }`, diagnostics: [] };
     }
 
     const diagnostics: string[] = [];

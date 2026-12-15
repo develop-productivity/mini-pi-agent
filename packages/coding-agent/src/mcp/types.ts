@@ -3,8 +3,12 @@
 export interface JsonRpcRequest { jsonrpc: "2.0"; id: number; method: string; params?: unknown; }
 export interface JsonRpcResponse { jsonrpc: "2.0"; id: number; result?: unknown; error?: { code: number; message: string; }; }
 export interface JsonRpcNotification { jsonrpc: "2.0"; method: string; params?: unknown; }
+/** server 发给我们的请求（如 ping）：有 method 也有 id，要回应；id 可以是数字或字符串。 */
+export interface JsonRpcServerRequest { jsonrpc: "2.0"; id: number | string; method: string; params?: unknown; }
+/** server 回给我们的响应（没有 method）。 */
+export interface JsonRpcOutgoingResponse { jsonrpc: "2.0"; id: number | string; result?: unknown; error?: { code: number; message: string } }
 
-export type JsonRpcIncomingMessage = JsonRpcResponse | JsonRpcNotification;
+export type JsonRpcIncomingMessage = JsonRpcResponse | JsonRpcNotification | JsonRpcServerRequest;
 
 // MCP tool 描述(server 返回的)
 export interface McpToolDef {
