@@ -62,6 +62,14 @@ try {
         assert.equal(await echoTool.execute({ text: "via tool" }, { signal: new AbortController().signal } as never), "echo: via tool");
     });
 
+    // tools/list 分页：每页 4 个，要带上 nextCursor 取完所有页；server 反复返回同一个 cursor 时报错而不是死循环
+    await withClient(server({}, ["--page-size", "4"]), async (client) => {
+        assert.deepEqual((await client.listTools()).map((t) => t.name), ["echo", "env", "cwd", "fail", "hang", "crash"]);
+    });
+    await withClient(server({}, ["--repeat-cursor"]), async (client) => {
+        await assert.rejects(client.listTools(), /repeated cursor/);
+    });
+
     // 配置的 env 传给子进程，并且保留原来的环境（PATH 等）；cwd 生效
     {
         const dir = realpathSync(mkdtempSync(join(tmpdir(), "mini-pi-mcp-cwd-")));

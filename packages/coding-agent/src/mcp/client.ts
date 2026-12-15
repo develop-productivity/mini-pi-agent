@@ -129,9 +129,23 @@ export class McpClient {
         }
     }
     // 公开 API
+    /** 取全部工具：tools/list 是分页的，有 nextCursor 就带上它继续取，直到最后一页。 */
     async listTools(): Promise<McpToolDef[]> {
-        const result = await this.request("tools/list") as ToolsListResult;
-        return result.tools;
+        const tools: McpToolDef[] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        do {
+            // 注意：as 只是告诉编译器“当成这个类型”，运行时不校验 server 返回的结构（见 PROGRESS 已知问题）
+            const result = await this.request("tools/list", cursor !== undefined ? { cursor } : undefined) as ToolsListResult;
+            tools.push(...result.tools);
+            cursor = result.nextCursor;
+            // server 反复返回同一个 cursor 会让这里死循环：见过的 cursor 再出现就报错
+            if (cursor !== undefined) {
+                if (seen.has(cursor)) throw new Error(`[mcp:${this.name}] tools/list returned a repeated cursor: ${cursor}`);
+                seen.add(cursor);
+            }
+        } while (cursor !== undefined);
+        return tools;
     }
 
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {

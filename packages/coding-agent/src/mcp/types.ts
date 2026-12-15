@@ -20,6 +20,8 @@ export interface McpToolDef {
 // tools/list 的 result 形状
 export interface ToolsListResult {
     tools: McpToolDef[];
+    /** 分页：还有下一页时带上它再请求一次（params.cursor），没有就是最后一页。 */
+    nextCursor?: string;
 }
 export interface ToolCallResult {
     content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;

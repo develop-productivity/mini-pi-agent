@@ -143,3 +143,4 @@ export async function connectMcpServers(config: McpConfig, options?: { onDiagnos
 - 测试：`mcp-client-smoke`、`mcp-connect-smoke`（配置的各种错误、部分失败、重名 / 超长、经过 session 和经过 Host 的端到端调用、不留计时器）、host smoke 补参数解析。反向验证 10 处均能发现（其中“连接失败不关 client”“close 后报告退出”起初发现不了，补了“启动卡住”的 fake server 场景，并让 `close()` 等子进程退出后才能发现）。
 - 手动验证：高德地图 MCP（`npx -y @amap/amap-maps-mcp-server`）能连接、列出 12 个工具，schema 都能通过 executor 校验；用无效 key 调用时 `isError` 正确变成工具错误。
 - 审查第 1 轮（[记录](../reviews/2026-12-14-mcp-integration.md)）：stdin 的 EPIPE 不再让宿主崩溃；server 发来的请求不再当成响应（回应 ping）；启动失败不再重复报告；显式指定的配置文件整个不能用时报错；补了 session 创建失败时关闭 MCP 的测试。
+- 审查后补充：`listTools` 处理 `tools/list` 的分页（带上 `nextCursor` 取完所有页，重复的 cursor 报错防止死循环）；`as` 断言不校验 server 返回结构记入 PROGRESS 已知问题。

@@ -11,6 +11,8 @@
  *   node fake-mcp-server.mjs --ping-on-sigterm   收到 SIGTERM 时先发一个 ping 请求再退出（模拟关闭过程中 server 发来请求）
  *   （--close-stdin-after-list 模式下关掉输入后还会每 50ms 发一个 ping：模拟 stdin 断开后 server 继续发请求）
  *   node fake-mcp-server.mjs --pid-file <path>   启动时把自己的 pid 写进文件（检查子进程有没有被关掉）
+ *   node fake-mcp-server.mjs --page-size <n>     tools/list 分页，每页 n 个（cursor 是下一页的起始位置）
+ *   node fake-mcp-server.mjs --repeat-cursor     tools/list 永远返回同一个 nextCursor（模拟有问题的 server）
  *
  * 工具：
  *   echo { text }   返回 "echo: <text>"
@@ -66,7 +68,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         case "initialize":
             if (process.argv.includes("--hang-on-initialize")) return;
             return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0.0.0" } });
-        case "tools/list":
+        case "tools/list": {
+            const pageSizeIndex = process.argv.indexOf("--page-size");
+            if (process.argv.includes("--repeat-cursor")) return reply({ tools: tools.slice(0, 1), nextCursor: "same" });
+            if (pageSizeIndex !== -1) {
+                const size = Number(process.argv[pageSizeIndex + 1]);
+                const start = Number(message.params?.cursor ?? 0);
+                const next = start + size;
+                return reply({ tools: tools.slice(start, next), ...(next < tools.length ? { nextCursor: String(next) } : {}) });
+            }
             reply({ tools });
             if (process.argv.includes("--close-stdin-after-list")) {
                 // 关掉输入管道（流和底层的 fd 0 都关）：客户端再写就会 EPIPE
@@ -81,6 +91,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
                 setInterval(() => send({ jsonrpc: "2.0", id: `late-${n++}`, method: "ping" }), 50);
             }
             return;
+        }
         case "tools/call": {
             const { name, arguments: args = {} } = message.params ?? {};
             const resume = (ok) => reply(ok ? text(`echo: ${args.text}`) : text("unexpected response from client", true));
