@@ -15,8 +15,24 @@ import type {
     ToolsListResult,
     ToolCallResult,
     McpServerConfig,
-    McpClientOptions
+    McpClientOptions,
+    DiscoverResult,
+    InitializeResult
 } from "./types.ts"
+
+/** 客户端身份：旧版放在 initialize 的 clientInfo 里，新版放在每个请求的 _meta 里。 */
+const CLIENT_INFO = { name: "mini-pi", version: "0.1.0" };
+/** 新版协议：没有握手，每个请求在 _meta 里带版本。 */
+const MODERN_VERSION = "2026-07-28";
+/** 旧版握手时 initialize 请求的版本。 */
+const LEGACY_REQUEST_VERSION = "2025-03-26";
+/**
+ * 旧版里我们接受的版本（参考 pi）。server 不支持请求的版本时会回它自己最新的版本，
+ * 用老 SDK 写的 server 常回 2024-11-05。我们只用 tools/list、tools/call，这几个版本里格式相同。
+ */
+const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const isLegacyVersion = (version: unknown): version is string =>
+    typeof version === "string" && LEGACY_VERSIONS.includes(version);
 
 function parseIncoming(text: string): JsonRpcIncomingMessage | null {
     let obj: unknown;
@@ -36,6 +52,20 @@ function parseIncoming(text: string): JsonRpcIncomingMessage | null {
     return null;
 }
 
+
+export class McpRpcError extends Error {
+    readonly code: number;
+    readonly data: unknown;
+
+    constructor(message: string, code: number, data?: unknown) {
+        super(message);
+        this.name = "McpRpcError";
+        this.code = code;
+        this.data = data;
+    }
+}
+
+
 export class McpClient {
     // 公开字段
     readonly name: string;
@@ -46,6 +76,7 @@ export class McpClient {
     private onDiagnostic?: (message: string) => void
     /** 正在主动关闭：之后子进程退出是预期内的，不报告。 */
     private closing = false;
+    private protocolVersion: string = MODERN_VERSION
     private pending = new Map<number, {
         resolve: (v: unknown) => void;
         reject: (e: Error) => void;
@@ -98,14 +129,51 @@ export class McpClient {
         // 3. 注册 stdout on("data") handler → 调 this.onData
         // 最常见的坑。规则:方法要作为 callback 传给 event emitter / setTimeout / promise then 时,必须捕获 this——用箭头函数或 bind。
         this.child.stdout!.on("data", (chunk) => this.onData(chunk));
-        // 4. 发 initialize request,await 结果
-        await this.request("initialize", {
-            protocolVersion: "2025-03-26",
-            capabilities: { tools: {} },
-            clientInfo: { name: "demo-client", version: "0.1.0" },
-        });
-        // 5. 发 notifications/initialized notification
-        this.notify("notifications/initialized")
+        let mode: "modern" | "legacy";
+        try {
+            mode = await this.discover()
+        } catch (error) {
+            if (error instanceof McpRpcError) {
+                if (error.code === -32022) {
+                    const data =
+                        typeof error.data === "object"
+                        && error.data !== null
+                        && "supported" in error.data
+                            ? error.data
+                            : null;
+                    const supported = Array.isArray(data?.supported)
+                        ? data.supported
+                        : [];
+                    if (supported.some(isLegacyVersion)) {
+                        mode = "legacy";
+                    } else {
+                        const versions =
+                            supported.length > 0
+                                ? supported.join(", ")
+                                : "none";
+                        throw new Error(
+                            `[mcp:${this.name}] unsupported protocol version; `
+                            + `server did not advertise a legacy version we accept (${LEGACY_VERSIONS.join(", ")}); supported=${versions}`,
+                        );
+                    }
+                } else {
+                    mode = "legacy";
+                }
+            } else if (!this.child) {
+                throw error instanceof Error
+                    ? error
+                    : new Error(`[mcp:${this.name}] server discovery failed`);
+            } else if (
+                error instanceof Error
+                && error.message.includes("timed out")
+            ) {
+                mode = "legacy";
+            } else {
+                throw error;
+            }
+        }
+        if (mode === "legacy") await this.initializeLegacy()
+        
         this.started = true
     }
 
@@ -137,6 +205,9 @@ export class McpClient {
         do {
             // 注意：as 只是告诉编译器“当成这个类型”，运行时不校验 server 返回的结构（见 PROGRESS 已知问题）
             const result = await this.request("tools/list", cursor !== undefined ? { cursor } : undefined) as ToolsListResult;
+            if(result.resultType && result.resultType !== "complete") {
+                    throw new Error(`[mcp:${this.name}] tools/list did not return complete: resultType=${result.resultType}`)
+                }
             tools.push(...result.tools);
             cursor = result.nextCursor;
             // server 反复返回同一个 cursor 会让这里死循环：见过的 cursor 再出现就报错
@@ -149,12 +220,10 @@ export class McpClient {
     }
 
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-        const result = await this.request("tools/call", {
-            name,
-            arguments: args,
-            },
-            signal
-        ) as ToolCallResult;
+        const result = await this.request("tools/call", { name, arguments: args }, { signal }) as ToolCallResult;
+        if(result.resultType && result.resultType !== "complete") {
+            throw new Error(`[mcp:${this.name}] tools/call did not return complete: resultType=${result.resultType}`)
+        }
         // 扁平化 content 数组到字符串
         const text = result.content
             .map(c => c.type === "text" ? c.text : `[${c.type}]`)
@@ -162,7 +231,6 @@ export class McpClient {
         if(result.isError) throw new Error(text)
         return text
     }
-
     // 私有辅助
     /** 所有等待中的请求按同一个原因失败，并标记子进程不可用（之后的请求直接失败）。 */
     private failAll(message: string): void {
@@ -171,21 +239,27 @@ export class McpClient {
         this.child = null;
     }
 
-    private request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown> {
+    /** timeoutMs：单个请求的超时（毫秒），不给就用 config.timeout（秒，默认 60）。 */
+    private request(method: string, params?: Record<string, unknown>, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<unknown> {
         if(!this.child) {
             return Promise.reject(new Error(`[mcp:${this.name}] not connected`));
         }
-        if (signal?.aborted) {
+        if (options?.signal?.aborted) {
             return Promise.reject(new Error(`[mcp:${this.name}] ${method} aborted`));
         }
+        const meta = {
+            "io.modelcontextprotocol/protocolVersion": this.protocolVersion,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+        };
         return new Promise((resolve, reject) => {
             const id = this.nextId++;
-            const timeoutMs = (this.config.timeout ?? 60) * 1000;
+            const timeoutMs = options?.timeoutMs ?? (this.config.timeout ?? 60) * 1000;
             // 三种结局（回应、abort、超时）谁先到谁赢；赢的一方把三处登记一起撤销
             const cleanup = () => {
                 this.pending.delete(id);
                 clearTimeout(timer);
-                signal?.removeEventListener("abort", onAbort);
+                options?.signal?.removeEventListener("abort", onAbort);
             };
             const timer = setTimeout(() => {
                 cleanup();
@@ -195,7 +269,7 @@ export class McpClient {
                 cleanup();
                 reject(new Error(`[mcp:${this.name}] ${method} aborted`));
             };
-            signal?.addEventListener("abort", onAbort, { once: true });
+            options?.signal?.addEventListener("abort", onAbort, { once: true });
             this.pending.set(id, {
                 resolve: (v) => {
                     cleanup();
@@ -206,12 +280,58 @@ export class McpClient {
                     reject(e);
                 },
             });
-            this.send({ jsonrpc: "2.0", id, method, params });
+            const requestParams =
+                isLegacyVersion(this.protocolVersion)
+                    ? params
+                    : {
+                        ...params,
+                        _meta: meta,
+                    };
+            this.send({ jsonrpc: "2.0", id, method, params:requestParams });
         });
     }
 
     private notify(method: string, params?: unknown): void {
         this.send({ jsonrpc: "2.0", method, params });
+    }
+
+    private async initializeLegacy(): Promise<void> {
+        this.protocolVersion = LEGACY_REQUEST_VERSION
+        const result = await this.request("initialize", {
+            protocolVersion: this.protocolVersion,
+            capabilities: { tools: {} },
+            clientInfo: CLIENT_INFO,
+        }) as InitializeResult;
+        // 检查结果中的 protocolVersion 是不是我们接受的旧版版本；之后按 server 回的版本通信
+        if (!isLegacyVersion(result?.protocolVersion)) throw new Error(
+                `[mcp:${this.name}] unsupported protocol version; `
+                + `server answered initialize with protocol version ${result?.protocolVersion}, expected one of ${LEGACY_VERSIONS.join(", ")}。`,
+            );
+        this.protocolVersion = result.protocolVersion
+        this.notify("notifications/initialized")
+    }
+
+    private async discover():  Promise<"modern" | "legacy"> {
+        const result = await this.request(
+            "server/discover",
+            undefined,
+            {
+                timeoutMs: Math.min(
+                    (this.config.timeout ?? 60) * 1000,
+                    5000,
+                ),
+            },
+        ) as DiscoverResult;
+        if (result.supportedVersions.includes(MODERN_VERSION)) {
+            return "modern";
+        }
+        if (result.supportedVersions.some(isLegacyVersion)) {
+            return "legacy";
+        }
+        throw new Error(
+            `[mcp:${this.name}] server supports none of the supported protocol versions: `
+            + `${result.supportedVersions.join(", ")}`,
+        );
     }
 
     private send(msg: JsonRpcRequest | JsonRpcNotification | JsonRpcOutgoingResponse): void {
@@ -258,7 +378,11 @@ export class McpClient {
                 return;
             }
             this.pending.delete(msg.id);
-            if (msg.error) p.reject(new Error(msg.error.message));
+            if (msg.error) p.reject(new McpRpcError(
+                msg.error.message,
+                msg.error.code,
+                msg.error.data
+            ));
             else p.resolve(msg.result);
         }
     }

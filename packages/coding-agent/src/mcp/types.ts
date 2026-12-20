@@ -1,7 +1,7 @@
 // JSON-RPC 消息
 // JSON-RPC 2.0 规范:一个 response 里 result 和 error 互斥——必须恰好有一个:
 export interface JsonRpcRequest { jsonrpc: "2.0"; id: number; method: string; params?: unknown; }
-export interface JsonRpcResponse { jsonrpc: "2.0"; id: number; result?: unknown; error?: { code: number; message: string; }; }
+export interface JsonRpcResponse { jsonrpc: "2.0"; id: number; result?: unknown; error?: { code: number; message: string; data?: unknown}; }
 export interface JsonRpcNotification { jsonrpc: "2.0"; method: string; params?: unknown; }
 /** server 发给我们的请求（如 ping）：有 method 也有 id，要回应；id 可以是数字或字符串。 */
 export interface JsonRpcServerRequest { jsonrpc: "2.0"; id: number | string; method: string; params?: unknown; }
@@ -19,11 +19,13 @@ export interface McpToolDef {
 
 // tools/list 的 result 形状
 export interface ToolsListResult {
+    resultType?: string,
     tools: McpToolDef[];
     /** 分页：还有下一页时带上它再请求一次（params.cursor），没有就是最后一页。 */
     nextCursor?: string;
 }
 export interface ToolCallResult {
+    resultType?: string,
     content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
     isError?: boolean;
 }
@@ -46,4 +48,12 @@ export interface McpConfig {
 export interface McpClientOptions {
     /** 需要报告的情况（server 退出、收到看不懂的消息）；不传就不报告。不能直接打印：rpc 模式下 stdout 只能有协议数据。 */
     onDiagnostic?: (message: string) => void;
+}
+
+export interface DiscoverResult {
+    supportedVersions: string[]
+}
+
+export interface InitializeResult {
+    protocolVersion: string
 }

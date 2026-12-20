@@ -19,7 +19,7 @@
 | `@mini-pi/coding-agent` sandbox | 基础完成 | 路径约束，以及 bash 超时、输出上限和进程树终止 |
 | `@mini-pi/coding-agent` session | 基础完成 | `message_end` 写 JSONL，重开时 `buildContext` 恢复历史，`dispose()`；手动压缩 `compact()`；向 Agent 只订阅一次并转发事件；由 session smoke 覆盖 |
 | `@mini-pi/coding-agent` SDK | 基础完成 | `createSession()` 只用显式参数组装；Host 的 bootstrap 负责把环境变量转成参数；ai 的 `apiConfigFromEnv` 是唯一读 provider 环境变量的地方 |
-| `@mini-pi/coding-agent` MCP | 完成 | stdio 客户端、`~/.mini-pi/mcp.json` 或 `--mcp-config`，由 Host 接入；见[设计](designs/2026-12-13-mcp-integration.md) |
+| `@mini-pi/coding-agent` MCP | 完成 | stdio 客户端、`~/.mini-pi/mcp.json` 或 `--mcp-config`，由 Host 接入；见[设计](designs/2026-12-13-mcp-integration.md)；支持 2026-07-28 协议并兼容旧版，见[设计](designs/2026-12-16-mcp-protocol-2026-07-28.md) |
 | `@mini-pi/coding-agent` 上下文压缩 | 完成 | 手动（`/compact`、rpc `compact`）+ 每轮结束后按阈值自动压缩；`MINI_PI_CONTEXT_WINDOW`；见[设计](designs/2026-11-30-context-compaction.md) |
 | 包内与跨包 smoke | 完成 | ai、agent、coding-agent 各自 smoke，根级验证三包协作 |
 
@@ -35,6 +35,7 @@
 8. ~~完整 Agent loop 跑通后，删除 CI typecheck 的 `continue-on-error`。~~ 已完成：typecheck 出错时 CI 失败。
 9. （[决定](decisions/2026-12-14-roadmap-question-tool-and-tui.md)）extension 注册工具，并让工具拿到 ctx（参考 pi 的 `pi.registerTool`）：工具的 `execute` 能用 `ctx.ui` 等宿主能力；第一个用例是 question 工具——模型给出问题和候选项，用户选择后作为工具结果返回（复用 `ExtensionUI.select`；没有 UI 时返回错误结果）。会改 agent 层 `Tool` 接口和 coding-agent 的边界，需要先写设计。
 10. （同上决定）TUI 宿主（参考 pi 的 interactive TUI）：全屏界面、流式渲染、状态栏（`AgentUI.setStatus` 已留接口）；对话框用上下键选择列表代替输入编号。需要先写设计（终端 UI 库的选择、和现有 interactive / rpc 的关系）。
+11. 支持 MCP 2026-07-28 协议：用 `server/discover` 代替 `initialize` 握手，新版请求在 `_meta` 里带协议版本、clientInfo、clientCapabilities；连旧版 server 时退回 `initialize` 握手（接受 2024-11-05 到 2025-11-25 的旧版版本，参考 pi），新旧两种 server 都能连。`subscriptions/listen` 先不做。见[设计](designs/2026-12-16-mcp-protocol-2026-07-28.md)（已实现，由 mcp client smoke 覆盖失败表每一行，高德地图 MCP 已手动验证）。
 
 ### 下一阶段设计焦点
 

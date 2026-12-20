@@ -14,6 +14,17 @@
  *   node fake-mcp-server.mjs --page-size <n>     tools/list 分页，每页 n 个（cursor 是下一页的起始位置）
  *   node fake-mcp-server.mjs --repeat-cursor     tools/list 永远返回同一个 nextCursor（模拟有问题的 server）
  *
+ * 协议版本（默认是只支持 2025-03-26 的旧版 server：不认识 server/discover，回 -32601）：
+ *   --supported <v1,v2,...>     server 支持的版本列表，同时支持新旧两版：
+ *                               新版请求（params._meta 里带版本）的版本不在列表里 → -32022，data.supported 是这个列表；
+ *                               缺少 _meta 的请求 → -32602（完成旧版握手之后除外）；initialize 请求的版本不在列表里 → 回列表里的旧版版本，没有旧版版本 → -32602。
+ *                               例：--supported 2026-07-28 只支持新版；--supported 2026-06-01,2025-03-26 新版不匹配、旧版可以
+ *   --discover-versions <v,...> server/discover 成功返回，supportedVersions 用这个列表（不管请求的版本；模拟不太规范的 server）
+ *   --hang-on-discover          不回应 server/discover
+ *   --exit-on-discover          收到 server/discover 就退出
+ *   --initialize-version <v>    initialize 结果里回版本 v（默认回请求里的版本）
+ *   --incomplete <method>       新版请求里，这个方法的结果 resultType 是 "input_required"（模拟 MRTR，客户端不支持）
+ *
  * 工具：
  *   echo { text }   返回 "echo: <text>"
  *   env  { name }   返回环境变量 name 的值（检查配置的 env 有没有传进来）
@@ -40,6 +51,20 @@ const tools = [
     { name: "crash", description: "Exits the server", inputSchema: { type: "object", properties: {} } },
 ];
 
+const flagValue = (name) => {
+    const index = process.argv.indexOf(name);
+    return index === -1 ? undefined : process.argv[index + 1];
+};
+const LEGACY_VERSION = "2025-03-26";
+/** 旧版协议的版本：initialize 请求的版本不支持时，回列表里支持的第一个旧版版本（规范的做法）。 */
+const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const META_VERSION = "io.modelcontextprotocol/protocolVersion";
+/** --supported：server 支持的版本；undefined 表示默认的旧版 server。 */
+const supported = flagValue("--supported")?.split(",");
+const discoverVersions = flagValue("--discover-versions")?.split(",");
+/** 完成过旧版握手：之后不带 _meta 的请求按旧版处理（同时支持新旧两版的 server 就是这样）。 */
+let legacySession = false;
+
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const text = (value, isError = false) => ({ content: [{ type: "text", text: String(value) }], ...(isError ? { isError: true } : {}) });
 
@@ -63,11 +88,40 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         return;
     }
     if (message.id === undefined) return; // 通知（notifications/initialized）不回应
-    const reply = (result) => send({ jsonrpc: "2.0", id: message.id, result });
+    const fail = (code, errorMessage, data) => send({ jsonrpc: "2.0", id: message.id, error: { code, message: errorMessage, ...(data ? { data } : {}) } });
+    // 新版请求的结果都带 resultType
+    const modern = message.params?._meta?.[META_VERSION] !== undefined;
+    const resultType = flagValue("--incomplete") === message.method ? "input_required" : "complete";
+    const reply = (result) => send({ jsonrpc: "2.0", id: message.id, result: modern ? { resultType, ...result } : result });
+
+    if (message.method === "server/discover") {
+        if (process.argv.includes("--hang-on-discover")) return;
+        if (process.argv.includes("--exit-on-discover")) process.exit(4);
+        if (discoverVersions) {
+            return reply({ supportedVersions: discoverVersions, capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "fake", version: "0.0.0" } } });
+        }
+    }
+    if (supported && message.method !== "initialize" && !(legacySession && !modern)) {
+        // 新版请求：每个请求都要带 _meta 和支持的版本
+        const version = message.params?._meta?.[META_VERSION];
+        if (version === undefined) return fail(-32602, `missing _meta ${META_VERSION}`);
+        if (LEGACY_VERSIONS.includes(version)) return fail(-32602, `legacy version ${version} in _meta`); // 旧版版本只走 initialize，不该出现在 _meta 里
+        if (!supported.includes(version)) return fail(-32022, "Unsupported protocol version", { supported, requested: version });
+        if (message.method === "server/discover") {
+            return reply({ supportedVersions: supported, capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "fake", version: "0.0.0" } } });
+        }
+    }
     switch (message.method) {
-        case "initialize":
+        case "initialize": {
             if (process.argv.includes("--hang-on-initialize")) return;
-            return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0.0.0" } });
+            const requested = message.params?.protocolVersion;
+            // 请求的版本不支持：回自己支持的旧版版本；一个旧版版本都不支持就拒绝
+            const answered = !supported || supported.includes(requested) ? requested : supported.find((v) => LEGACY_VERSIONS.includes(v));
+            if (answered === undefined) return fail(-32602, `unsupported protocol version ${requested}`); // 不列出支持的版本：测试据此区分是客户端还是 server 报的错
+            const version = flagValue("--initialize-version") ?? answered ?? LEGACY_VERSION;
+            legacySession = true;
+            return reply({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0.0.0" } });
+        }
         case "tools/list": {
             const pageSizeIndex = process.argv.indexOf("--page-size");
             if (process.argv.includes("--repeat-cursor")) return reply({ tools: tools.slice(0, 1), nextCursor: "same" });
