@@ -139,7 +139,8 @@ export class McpClient {
         // 3. 注册 stdout on("data") handler → 调 this.onData
         // 最常见的坑。规则:方法要作为 callback 传给 event emitter / setTimeout / promise then 时,必须捕获 this——用箭头函数或 bind。
         this.child.stdout!.on("data", (chunk) => this.onData(chunk));
-        // 4. 发 server/discover 探测新旧版：新版到此为止；旧版（或探测失败、超时）再发 initialize request，await 结果
+        // 4. 发 server/discover 探测新旧版：新版到此为止；旧版（回了其他 JSON-RPC 错误、超时）再发 initialize request，await 结果；
+        //    进程退出、-32022 里没有可接受的旧版版本时直接报错
         let mode: "modern" | "legacy";
         try {
             mode = await this.discover()
