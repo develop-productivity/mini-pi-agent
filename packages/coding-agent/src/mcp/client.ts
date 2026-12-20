@@ -66,6 +66,15 @@ export class McpRpcError extends Error {
 }
 
 
+/** 请求超时（区别于 server 回的错误、进程退出）：start() 据此把 discover 超时当成旧版 server。 */
+export class McpTimeoutError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "McpTimeoutError";
+    }
+}
+
+
 export class McpClient {
     // 公开字段
     readonly name: string;
@@ -101,7 +110,8 @@ export class McpClient {
         if (!this.child.stdin || !this.child.stdout) {
             throw new Error("stdio pipes not created");
         }
-        // 诊断只报告启动之后的问题：启动阶段的问题会让 start() reject，由调用方报告（避免同一件事报两次）
+        // 诊断只报告启动之后的问题：启动阶段的问题会让 start() reject，由调用方报告（避免同一件事报两次）。
+        // 例外：orphan response 不看 started。discover 超时退回旧版后 server 才回 discover，启动中也会报一次（见设计的风险一节）
         // 2. 子进程退出：未完成的请求全部失败，避免调用方一直等。主动 close() 引起的退出不报告
         this.child.on("exit", (code, signal) => {
             if (this.closing) return;
@@ -163,10 +173,7 @@ export class McpClient {
                 throw error instanceof Error
                     ? error
                     : new Error(`[mcp:${this.name}] server discovery failed`);
-            } else if (
-                error instanceof Error
-                && error.message.includes("timed out")
-            ) {
+            } else if (error instanceof McpTimeoutError) {
                 mode = "legacy";
             } else {
                 throw error;
@@ -263,7 +270,7 @@ export class McpClient {
             };
             const timer = setTimeout(() => {
                 cleanup();
-                reject(new Error(`[mcp:${this.name}] ${method} timed out after ${timeoutMs}ms`));
+                reject(new McpTimeoutError(`[mcp:${this.name}] ${method} timed out after ${timeoutMs}ms`));
             }, timeoutMs);
             const onAbort = () => {
                 cleanup();
@@ -321,16 +328,22 @@ export class McpClient {
                     5000,
                 ),
             },
-        ) as DiscoverResult;
-        if (result.supportedVersions.includes(MODERN_VERSION)) {
+        ) as Partial<DiscoverResult> | null;
+        // 回的不是 DiscoverResult（有的旧版 server 对不认识的方法也回成功，如 {} 或 null）：
+        // 规范说除了 DiscoverResult 和认得的新版错误，其他回应都当旧版
+        const versions = result?.supportedVersions;
+        if (!Array.isArray(versions)) {
+            return "legacy";
+        }
+        if (versions.includes(MODERN_VERSION)) {
             return "modern";
         }
-        if (result.supportedVersions.some(isLegacyVersion)) {
+        if (versions.some(isLegacyVersion)) {
             return "legacy";
         }
         throw new Error(
             `[mcp:${this.name}] server supports none of the supported protocol versions: `
-            + `${result.supportedVersions.join(", ")}`,
+            + `${versions.join(", ")}`,
         );
     }
 

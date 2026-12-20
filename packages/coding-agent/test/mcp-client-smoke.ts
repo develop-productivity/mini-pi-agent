@@ -181,7 +181,8 @@ try {
     // 失败表第 4 行：旧版 server 不认识 server/discover（回 -32601）→ 退回旧版。前面所有用默认 fake server 的测试走的都是这条路
 
     // 第 2 行：-32022，supported 里有 2025-03-26 → 退回旧版。
-    // 退回后请求不能再带 _meta：这个 server 收到带 2026-07-28 的 _meta 会回 -32022，所以调用成功就说明没带
+    // 退回后请求不能再带 _meta：这个 server 收到带 2026-07-28 的 _meta 会回 -32022，所以调用成功就说明没带。
+    // 注意：第 2 行和第 4 行结果相同，这个用例分不出 -32022 分支；能区分的是下面第 3 行的用例
     await withClient(server({}, ["--supported", "2026-06-01,2025-03-26"]), async (client) => {
         assert.equal(await client.callTool("echo", { text: "fallback" }), "echo: fallback");
     });
@@ -207,6 +208,13 @@ try {
         const client = new McpClient("fake", server({}, ["--discover-versions", "2024-01-01"]));
         await assert.rejects(client.start(), /2024-01-01/);
         await client.close();
+    }
+
+    // 回的不是 DiscoverResult（不规范的旧版 server 对未知方法也回成功）→ 当作旧版
+    for (const raw of ["{}", "null"]) {
+        await withClient(server({}, ["--discover-result", raw]), async (client) => {
+            assert.equal(await client.callTool("echo", { text: "odd discover" }), "echo: odd discover");
+        });
     }
 
     // 第 5 行：discover 不回应 → 超时后当作旧版。探测超时是 min(5 秒, config.timeout)：timeout 设 1 秒，约 1 秒后就退回
@@ -241,6 +249,13 @@ try {
         await assert.rejects(client.start(), /2023-01-01/);
         await client.close();
     }
+    // 第 7 行：退回旧版后 initialize 也超时 → reject，信息里写出是 initialize
+    {
+        const client = new McpClient("fake", server({ timeout: 1 }, ["--hang-on-initialize"]));
+        await assert.rejects(client.start(), /initialize timed out/);
+        await client.close();
+    }
+
     // 用老 SDK 的 server 回 2024-11-05：在接受列表里，能连上
     await withClient(server({}, ["--initialize-version", "2024-11-05"]), async (client) => {
         assert.equal(await client.callTool("echo", { text: "old sdk" }), "echo: old sdk");

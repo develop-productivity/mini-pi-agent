@@ -17,9 +17,10 @@
  * 协议版本（默认是只支持 2025-03-26 的旧版 server：不认识 server/discover，回 -32601）：
  *   --supported <v1,v2,...>     server 支持的版本列表，同时支持新旧两版：
  *                               新版请求（params._meta 里带版本）的版本不在列表里 → -32022，data.supported 是这个列表；
- *                               缺少 _meta 的请求 → -32602（完成旧版握手之后除外）；initialize 请求的版本不在列表里 → 回列表里的旧版版本，没有旧版版本 → -32602。
+ *                               缺少 _meta（或其中的版本、clientCapabilities）的请求 → -32602（完成旧版握手之后除外）；initialize 请求的版本不在列表里 → 回列表里的旧版版本，没有旧版版本 → -32602。
  *                               例：--supported 2026-07-28 只支持新版；--supported 2026-06-01,2025-03-26 新版不匹配、旧版可以
  *   --discover-versions <v,...> server/discover 成功返回，supportedVersions 用这个列表（不管请求的版本；模拟不太规范的 server）
+ *   --discover-result <json>    server/discover 成功返回，result 原样用这段 JSON（模拟对未知方法也回成功的不规范旧版 server）
  *   --hang-on-discover          不回应 server/discover
  *   --exit-on-discover          收到 server/discover 就退出
  *   --initialize-version <v>    initialize 结果里回版本 v（默认回请求里的版本）
@@ -97,6 +98,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (message.method === "server/discover") {
         if (process.argv.includes("--hang-on-discover")) return;
         if (process.argv.includes("--exit-on-discover")) process.exit(4);
+        const raw = flagValue("--discover-result");
+        if (raw !== undefined) return send({ jsonrpc: "2.0", id: message.id, result: JSON.parse(raw) });
         if (discoverVersions) {
             return reply({ supportedVersions: discoverVersions, capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "fake", version: "0.0.0" } } });
         }
@@ -105,6 +108,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         // 新版请求：每个请求都要带 _meta 和支持的版本
         const version = message.params?._meta?.[META_VERSION];
         if (version === undefined) return fail(-32602, `missing _meta ${META_VERSION}`);
+        if (message.params._meta["io.modelcontextprotocol/clientCapabilities"] === undefined) return fail(-32602, "missing _meta io.modelcontextprotocol/clientCapabilities");
         if (LEGACY_VERSIONS.includes(version)) return fail(-32602, `legacy version ${version} in _meta`); // 旧版版本只走 initialize，不该出现在 _meta 里
         if (!supported.includes(version)) return fail(-32022, "Unsupported protocol version", { supported, requested: version });
         if (message.method === "server/discover") {
