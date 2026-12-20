@@ -21,6 +21,7 @@
  *                               例：--supported 2026-07-28 只支持新版；--supported 2026-06-01,2025-03-26 新版不匹配、旧版可以
  *   --discover-versions <v,...> server/discover 成功返回，supportedVersions 用这个列表（不管请求的版本；模拟不太规范的 server）
  *   --discover-result <json>    server/discover 成功返回，result 原样用这段 JSON（模拟对未知方法也回成功的不规范旧版 server）
+ *   --discover-error-data <json> server/discover 回 -32022，error.data 原样用这段 JSON（"none" 表示不带 data；模拟不规范的新版 server）
  *   --hang-on-discover          不回应 server/discover
  *   --exit-on-discover          收到 server/discover 就退出
  *   --initialize-version <v>    initialize 结果里回版本 v（默认回请求里的版本）
@@ -33,6 +34,7 @@
  *   fail { text }   返回 isError: true 的结果
  *   hang {}         永远不回应（检查超时和 abort）
  *   crash {}        进程直接退出（检查 server 中途退出）
+ *   client-info {}  不在 tools/list 里：返回请求 _meta 里 clientInfo 的 name，没有就是 "<none>"（clientInfo 是建议带，server 不拒绝缺它的请求）
  */
 import { closeSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -98,6 +100,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (message.method === "server/discover") {
         if (process.argv.includes("--hang-on-discover")) return;
         if (process.argv.includes("--exit-on-discover")) process.exit(4);
+        const errorData = flagValue("--discover-error-data");
+        if (errorData !== undefined) return fail(-32022, "Unsupported protocol version", errorData === "none" ? undefined : JSON.parse(errorData));
         const raw = flagValue("--discover-result");
         if (raw !== undefined) return send({ jsonrpc: "2.0", id: message.id, result: JSON.parse(raw) });
         if (discoverVersions) {
@@ -166,6 +170,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             if (name === "echo") return reply(text(`echo: ${args.text}`));
             if (name === "env") return reply(text(process.env[args.name] ?? "<unset>"));
             if (name === "cwd") return reply(text(process.cwd()));
+            if (name === "client-info") return reply(text(message.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? "<none>"));
             if (name === "fail") return reply(text(`failed: ${args.text ?? ""}`, true));
             if (name === "hang") return;
             if (name === "crash") process.exit(1);

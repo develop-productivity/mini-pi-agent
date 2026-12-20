@@ -176,6 +176,8 @@ try {
     await withClient(server({}, ["--supported", "2026-07-28"]), async (client) => {
         assert.equal((await client.listTools()).length, 6);
         assert.equal(await client.callTool("echo", { text: "modern" }), "echo: modern");
+        // clientInfo 是建议带的键（server 不拒绝缺它的请求），所以单独检查它确实带上了
+        assert.equal(await client.callTool("client-info", {}), "mini-pi");
     });
 
     // 失败表第 4 行：旧版 server 不认识 server/discover（回 -32601）→ 退回旧版。前面所有用默认 fake server 的测试走的都是这条路
@@ -195,6 +197,13 @@ try {
     {
         const client = new McpClient("fake", server({}, ["--supported", "2026-06-01"]));
         await assert.rejects(client.start(), /2026-06-01/);
+        await client.close();
+    }
+
+    // 第 3 行的变体：-32022 的 data.supported 不是数组或缺失 → 仍然 reject（不退回旧版），信息带 server 名
+    for (const data of ['{"supported":"2025-03-26"}', "{}", "none"]) {
+        const client = new McpClient("fake", server({}, ["--discover-error-data", data]));
+        await assert.rejects(client.start(), /\[mcp:fake\].*supported=none/);
         await client.close();
     }
 

@@ -139,6 +139,7 @@ export class McpClient {
         // 3. 注册 stdout on("data") handler → 调 this.onData
         // 最常见的坑。规则:方法要作为 callback 传给 event emitter / setTimeout / promise then 时,必须捕获 this——用箭头函数或 bind。
         this.child.stdout!.on("data", (chunk) => this.onData(chunk));
+        // 4. 发 server/discover 探测新旧版：新版到此为止；旧版（或探测失败、超时）再发 initialize request，await 结果
         let mode: "modern" | "legacy";
         try {
             mode = await this.discover()
@@ -315,6 +316,7 @@ export class McpClient {
                 + `server answered initialize with protocol version ${result?.protocolVersion}, expected one of ${LEGACY_VERSIONS.join(", ")}。`,
             );
         this.protocolVersion = result.protocolVersion
+        // 5. 发 notifications/initialized notification
         this.notify("notifications/initialized")
     }
 
