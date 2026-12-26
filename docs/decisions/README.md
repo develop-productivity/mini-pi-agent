@@ -32,4 +32,5 @@
 | 12-13 | [术语：extension；宿主能力用 bindExtensions 绑定](2026-12-13-extension-terminology.md) | 生效 |
 | 12-13 | [权限确认的“始终允许”：会话内、按完整命令记](2026-12-13-permission-always-allow.md) | 生效 |
 | 12-13 | [rpc 的 extension 对话框和 pi 对齐](2026-12-13-rpc-extension-ui.md) | 生效 |
-| 12-14 | [路线：extension 注册工具（question 工具）和 TUI 宿主](2026-12-14-roadmap-question-tool-and-tui.md) | 生效 |
+| 12-14 | [路线：extension 注册工具（question 工具）和 TUI 宿主](2026-12-14-roadmap-question-tool-and-tui.md) | 部分被替代（见 12-26） |
+| 12-26 | [extension 工具在 coding-agent 定义，不改 agent 层的 Tool 接口](2026-12-26-extension-tools-in-coding-agent.md) | 生效 |

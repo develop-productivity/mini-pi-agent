@@ -15,3 +15,4 @@
 | 12-12 | [权限确认插件（permission gate）](2026-12-12-permission-gate.md) | 用户已确认，已完成，两轮审查结束 |
 | 12-13 | [接入 MCP 工具](2026-12-13-mcp-integration.md) | 用户已确认，已完成，三轮审查结束 |
 | 12-16 | [MCP 支持 2026-07-28 协议（兼容旧版）](2026-12-16-mcp-protocol-2026-07-28.md) | 已实现 |
+| 12-20 | [extension 工具和 question 工具](2026-12-20-question-tool.md) | 用户已确认，待实现 |
