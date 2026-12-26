@@ -98,7 +98,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 - Other 自由输入，以及它需要的 `ExtensionUI.input`（interactive 实现、rpc 协议扩展）：下一步再做。
 - 超时：question 是在等人思考，不设超时；abort 照样能中断。
 - 选项描述、一次问多个问题（参考 pi 的 `questionnaire.ts`）。
-- 统一的插件入口（参考 pi 的 `ExtensionAPI`）。
+- 统一的插件入口（参考 pi 的 `ExtensionAPI`）：下一步单独设计，按 pi 的写法让插件自己调用 `registerTool` / `on` 登记，权限确认插件一起迁过去；`registerTool` 收集到的工具仍交给这次的 `extensionTools` → `toAgentTools`。
 - 从文件或目录加载第三方插件。
 
 ## 风险
@@ -132,6 +132,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 - print 模式（没有 UI）抛出，算工具失败。
 - 不设超时。
 - Other 自由输入放到下一步。
+- 登记方式（2026-12-26）：这一步由宿主把 `extensionTools` 数组交给 session；最终做成 pi 的写法（插件自己调用 `registerTool`），放在下一步的"统一插件入口"设计里。
 
 AI 提议，用户已确认（2026-12-26）：
 

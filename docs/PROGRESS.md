@@ -36,6 +36,7 @@
 9. （[决定](decisions/2026-12-14-roadmap-question-tool-and-tui.md)）extension 注册工具，并让工具拿到 ctx（参考 pi 的 `pi.registerTool`）：工具的 `execute` 能用 `ctx.ui` 等宿主能力；第一个用例是 question 工具——模型给出问题和候选项，用户选择后作为工具结果返回（复用 `ExtensionUI.select`；没有 UI 时返回错误结果）。~~会改 agent 层 `Tool` 接口~~ 按[设计](designs/2026-12-20-question-tool.md)不改 agent 层：coding-agent 定义 `ExtensionTool`，由 session 包装成 agent 工具（[决定](decisions/2026-12-26-extension-tools-in-coding-agent.md)）。设计已确认，待实现。
 10. （同上决定）TUI 宿主（参考 pi 的 interactive TUI）：全屏界面、流式渲染、状态栏（`AgentUI.setStatus` 已留接口）；对话框用上下键选择列表代替输入编号。需要先写设计（终端 UI 库的选择、和现有 interactive / rpc 的关系）。
 11. 支持 MCP 2026-07-28 协议：用 `server/discover` 代替 `initialize` 握手，新版请求在 `_meta` 里带协议版本、clientInfo、clientCapabilities；连旧版 server 时退回 `initialize` 握手（接受 2024-11-05 到 2025-11-25 的旧版版本，参考 pi），新旧两种 server 都能连。`subscriptions/listen` 先不做。见[设计](designs/2026-12-16-mcp-protocol-2026-07-28.md)（已实现，由 mcp client smoke 覆盖失败表每一行，高德地图 MCP 已手动验证）。
+12. 统一插件入口（参考 pi 的 `ExtensionAPI`）：插件写成 `(api) => { api.registerTool(...); api.on(...) }`，自己登记工具和 hook；权限确认插件迁过去。排在第 9 项（question 工具）之后，需要先写设计；`registerTool` 收集的工具复用第 9 项的 `extensionTools` → `toAgentTools`。
 
 ### 下一阶段设计焦点
 
