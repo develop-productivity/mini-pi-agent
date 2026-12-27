@@ -4,10 +4,11 @@
  *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts                         # interactive
  *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts --mode print "现在几点？" # 单次运行
  *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts --mode rpc              # stdin/stdout JSONL
+ *   PROVIDER=mock npx tsx packages/coding-agent/src/host/cli.ts --mode tui              # 终端界面（差分渲染）
  *
  * 通用参数：--session <path>、--session-dir <dir>（或环境变量 MINI_PI_SESSION_DIR）、
  * --confirm-dangerous（危险的 bash 命令执行前确认，默认不装）。
- * interactive、rpc 模式自动装上 question 工具（模型向用户提问并让用户选择），print 模式不装。
+ * interactive、rpc、tui 模式自动装上 question 工具（模型向用户提问并让用户选择），print 模式不装。
  *
  * 各模式只负责输入输出；session 的创建和销毁都在这里，三种模式共用。
  * 注意：rpc 模式下 stdout 只能出现协议数据，这里的提示和报错都写 stderr。
@@ -17,6 +18,7 @@ import { createHostSession, resolveHostOptions } from "./bootstrap.ts";
 import { runInteractiveMode } from "./modes/interactive.ts";
 import { runPrintMode } from "./modes/print.ts";
 import { runRpcMode } from "./modes/rpc/rpc-mode.ts";
+import { runTuiMode } from "./modes/tui.ts";
 
 try {
     process.loadEnvFile();
@@ -46,6 +48,9 @@ async function main(): Promise<number> {
                 return await runPrintMode(session, { messages: args.messages ?? [], format: "text" });
             case "rpc":
                 await runRpcMode(session);
+                return 0;
+            case "tui":
+                await runTuiMode(session, options);
                 return 0;
         }
     } finally {

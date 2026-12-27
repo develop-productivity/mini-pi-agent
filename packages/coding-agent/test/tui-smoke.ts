@@ -1,0 +1,247 @@
+/**
+ * TUI 的纯函数、差分渲染器和组件（设计见 docs/designs/2026-12-27-tui-host.md）。
+ * 渲染器的检查都看假终端屏幕上的结果（test/virtual-terminal.ts），不比较控制序列字符串。
+ */
+import assert from "node:assert/strict";
+import { Container, Editor, SelectList, Text, Transcript } from "../src/tui/components.ts";
+import { parseKeys, type Key } from "../src/tui/keys.ts";
+import { Renderer, type Component } from "../src/tui/renderer.ts";
+import { CURSOR_MARKER, style, truncateToWidth, visibleWidth, wrapText } from "../src/tui/text.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
+
+// ---- text：宽度、折行、截断 ----
+
+assert.equal(visibleWidth("abc"), 3);
+assert.equal(visibleWidth("中文"), 4);
+assert.equal(visibleWidth(style.red("ab")), 2, "颜色码不占宽度");
+assert.equal(visibleWidth(`a${CURSOR_MARKER}b`), 2, "光标标记不占宽度");
+assert.equal(visibleWidth("😀"), 2);
+assert.deepEqual(wrapText("abcdef", 4), ["abcd", "ef"]);
+assert.deepEqual(wrapText("中文中文", 3), ["中", "文", "中", "文"], "全角字符放不下半个就换行");
+assert.deepEqual(wrapText("a\n\nb", 10), ["a", "", "b"], "按 \\n 分段，空段是空行");
+assert.deepEqual(wrapText("", 10), [""]);
+assert.deepEqual(wrapText(style.red("abcd"), 2).map(visibleWidth), [2, 2]);
+assert.equal(truncateToWidth("中文ab", 3), "中");
+assert.equal(truncateToWidth("abc", 10), "abc");
+
+// ---- keys：输入字节 → 按键 ----
+
+const names = (data: string) => parseKeys(data).map((key) => (key.name === "char" ? key.char : key.name === "paste" ? `paste:${key.text}` : key.name));
+assert.deepEqual(names("ab中"), ["a", "b", "中"]);
+assert.deepEqual(names("\r\n\x7f\x08\t"), ["enter", "enter", "backspace", "backspace", "tab"]);
+assert.deepEqual(names("\x1b[A\x1b[B\x1b[C\x1b[D\x1bOA"), ["up", "down", "right", "left", "up"]);
+assert.deepEqual(names("\x1b[H\x1b[F\x1b[3~\x1b[1~\x1b[4~"), ["home", "end", "delete", "home", "end"]);
+assert.deepEqual(names("\x1b"), ["escape"]);
+assert.deepEqual(names("\x03\x04\x01\x05\x0b\x15\x17"), ["ctrl-c", "ctrl-d", "ctrl-a", "ctrl-e", "ctrl-k", "ctrl-u", "ctrl-w"]);
+assert.deepEqual(names("\x1b[15~x"), ["x"], "不认识的序列（F5）忽略，不当成字符");
+assert.deepEqual(names("\x1b[200~a\nb\x1b[201~c"), ["paste:a\nb", "c"], "括号粘贴整段作为输入");
+assert.deepEqual(names("\x00\x02"), [], "其余控制字符忽略");
+
+// ---- 渲染器 ----
+
+/** 内容可以随时改的组件。 */
+class Lines implements Component {
+    constructor(public lines: string[]) {}
+    render(): string[] {
+        return [...this.lines];
+    }
+}
+
+{
+    const vt = new VirtualTerminal(20, 5);
+    const content = new Lines(["a", "b", "c"]);
+    const renderer = new Renderer(vt, content);
+
+    renderer.render();
+    assert.deepEqual(vt.screen(), ["a", "b", "c", "", ""]);
+    assert.equal(renderer.fullRedraws, 1);
+    assert.equal(vt.cursorVisible, false, "没有光标标记时隐藏光标");
+
+    // 改中间一行：只重写那一行之后的内容，不整体重画
+    content.lines = ["a", "B", "c"];
+    renderer.render();
+    assert.deepEqual(vt.screen(), ["a", "B", "c", "", ""]);
+    assert.equal(renderer.fullRedraws, 1);
+    assert.ok(!vt.writes.at(-1)!.includes("\x1b[2J"));
+
+    // 内容没变：什么都不写
+    const writes = vt.writes.length;
+    renderer.render();
+    assert.equal(vt.writes.length, writes);
+
+    // 变短：多出来的旧行被清掉
+    content.lines = ["a", "B"];
+    renderer.render();
+    assert.deepEqual(vt.screen(), ["a", "B", "", "", ""]);
+
+    // 变长超过屏幕：终端滚动，前面的行进入 scrollback
+    content.lines = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    renderer.render();
+    assert.deepEqual(vt.screen(), ["4", "5", "6", "7", "8"]);
+    assert.deepEqual(vt.allLines(), content.lines);
+    assert.equal(renderer.fullRedraws, 1);
+
+    // 改屏幕上的行：差分
+    content.lines[5] = "six";
+    renderer.render();
+    assert.deepEqual(vt.allLines(), content.lines);
+    assert.equal(renderer.fullRedraws, 1);
+
+    // 改已经滚出屏幕的行：光标到不了，整体重画（清屏、清 scrollback）
+    content.lines[0] = "one";
+    renderer.render();
+    assert.deepEqual(vt.allLines(), content.lines);
+    assert.equal(renderer.fullRedraws, 2);
+
+    // 光标标记：硬件光标移到标记处并显示，标记本身不出现在屏幕上
+    // （第 0 行变了，而它已经在 scrollback 里：这一帧也是整体重画）
+    content.lines = ["x", `ab${CURSOR_MARKER}c`];
+    renderer.render();
+    assert.equal(renderer.fullRedraws, 3);
+    assert.deepEqual(vt.allLines().slice(-2), ["x", "abc"]);
+    assert.equal(vt.cursorVisible, true);
+    assert.equal(vt.screen()[vt.cursorY], "abc");
+    assert.equal(vt.cursorX, 2);
+
+    // 宽度变化：整体重画
+    vt.resize(10, 5);
+    renderer.render();
+    assert.equal(renderer.fullRedraws, 4);
+    assert.deepEqual(vt.allLines(), ["x", "abc"]);
+
+    // 太宽的行被截断，不让终端自动折行
+    content.lines = ["0123456789abcdef", "中文中文中文"];
+    renderer.render();
+    assert.deepEqual(vt.allLines(), ["0123456789", "中文中文中"]);
+
+    // 停止：光标移到内容下一行并显示
+    renderer.stop();
+    assert.equal(vt.cursorVisible, true);
+    assert.equal(vt.cursorX, 0);
+}
+
+for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
+    // 随机改动 300 次，每次渲染后屏幕（含 scrollback）都必须和内容一致（包括只有 2 行高的终端）
+    let seed: number = initialSeed;
+    const random = (n: number) => {
+        seed = (seed * 1103515245 + 12345) % 2 ** 31;
+        return seed % n;
+    };
+    const word = () => ["alpha", "中文", "b", "longer line here", "x😀y"][random(5)]!;
+    const vt = new VirtualTerminal(columns, rows);
+    const content = new Lines(["start"]);
+    const renderer = new Renderer(vt, content);
+    renderer.render();
+    for (let step = 0; step < 300; step++) {
+        const lines = content.lines;
+        const action = random(6);
+        if (action <= 1) lines.push(word()); // 追加（最常见：对话记录变长）
+        else if (action === 2 && lines.length > 0) lines[lines.length - 1] += word(); // 改最后一行（流式输出）
+        else if (action === 3) lines[random(lines.length)] = word(); // 改任意一行
+        else if (action === 4 && lines.length > 1) lines.splice(random(lines.length) + 1); // 截短
+        else lines.splice(Math.max(0, lines.length - 2), 0, word()); // 在倒数第二行插入（输入框上面多了一行）
+        if (random(10) === 0) content.lines = content.lines.map((line) => line); // 偶尔不改
+        renderer.render();
+        const expected = content.lines.map((line) => truncateToWidth(line, columns).trimEnd()); // 假终端读屏幕时去掉行尾空格
+        assert.deepEqual(vt.allLines(), expected, `${columns}x${rows} 第 ${step} 步：${JSON.stringify(content.lines)}`);
+    }
+    if (rows > 2) assert.ok(renderer.fullRedraws < 150, `大部分改动应该是差分渲染，实际整体重画 ${renderer.fullRedraws} 次`);
+}
+
+{
+    // requestRender：同一轮事件循环里多次请求只渲染一次
+    const vt = new VirtualTerminal(20, 5);
+    const content = new Lines(["a"]);
+    const renderer = new Renderer(vt, content);
+    renderer.render();
+    const before = vt.writes.length;
+    content.lines = ["a", "b"];
+    renderer.requestRender();
+    content.lines = ["a", "b", "c"];
+    renderer.requestRender();
+    renderer.requestRender();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(vt.writes.length, before + 1);
+    assert.deepEqual(vt.screen().slice(0, 3), ["a", "b", "c"]);
+}
+
+// ---- 组件 ----
+
+{
+    // Transcript：流式追加接在最后一行后面；以 \n 结尾关上这一行
+    const transcript = new Transcript();
+    transcript.append("> hi\n");
+    transcript.append("Hel");
+    transcript.append("lo\nwor");
+    transcript.append("ld");
+    assert.equal(transcript.isOpen, true);
+    transcript.append("\n");
+    transcript.append("\n");
+    assert.deepEqual(transcript.render(20), ["> hi", "Hello", "world", ""]);
+    // 折行缓存：宽度变了重新折
+    transcript.append("abcdefgh\n");
+    assert.deepEqual(transcript.render(4), ["> hi", "Hell", "o", "worl", "d", "", "abcd", "efgh"]);
+}
+
+{
+    // Editor：插入、移动、删除、提交；光标标记的位置跟着光标走
+    const editor = new Editor("> ");
+    const type = (keys: Key[]) => keys.forEach((key) => editor.handleInput(key));
+    type(parseKeys("hello 中文"));
+    assert.equal(editor.text, "hello 中文");
+    type(parseKeys("\x1b[D\x1b[D")); // ← ←：光标在 "中" 前面
+    type(parseKeys("X"));
+    assert.equal(editor.text, "hello X中文");
+    const line = editor.render(40)[0]!;
+    assert.equal(visibleWidth(line.slice(0, line.indexOf(CURSOR_MARKER))), visibleWidth("> hello X"));
+    type(parseKeys("\x7f")); // Backspace
+    assert.equal(editor.text, "hello 中文");
+    type(parseKeys("\x17")); // Ctrl+W：删掉光标前的词
+    assert.equal(editor.text, "中文");
+    type(parseKeys("\x05\x15")); // Ctrl+E、Ctrl+U
+    assert.equal(editor.text, "");
+    type(parseKeys("abc\x01\x0b")); // Ctrl+A、Ctrl+K
+    assert.equal(editor.text, "");
+    type([{ name: "paste", text: "line1\nline2" }]);
+    assert.equal(editor.text, "line1 line2", "粘贴的换行变成空格，不提交");
+    let submitted: string | undefined;
+    editor.onSubmit = (text) => {
+        submitted = text;
+    };
+    type(parseKeys("\r"));
+    assert.equal(submitted, "line1 line2");
+    assert.equal(editor.text, "");
+    // 超宽时折行，光标标记仍在
+    editor.setText("abcdefghij");
+    const wrapped = editor.render(6);
+    assert.equal(wrapped.length, 2);
+    assert.ok(wrapped[1]!.includes(CURSOR_MARKER));
+}
+
+{
+    // SelectList：↑↓ 循环移动，Enter 确认，Esc 取消
+    const choose = (data: string) => {
+        const list = new SelectList("Pick", ["A", "B", "C"]);
+        let result: string | undefined = "not called";
+        list.onDone = (choice) => {
+            result = choice;
+        };
+        parseKeys(data).forEach((key) => list.handleInput(key));
+        return { result, lines: list.render(30) };
+    };
+    assert.equal(choose("\r").result, "A");
+    assert.equal(choose("\x1b[B\x1b[B\r").result, "C");
+    assert.equal(choose("\x1b[A\r").result, "C", "↑ 从第一项循环到最后一项");
+    assert.equal(choose("\x1b").result, undefined);
+    assert.equal(choose("\x03").result, undefined);
+    const { lines } = choose("\x1b[B");
+    assert.ok(lines.some((line) => line.includes("❯ B")));
+}
+
+{
+    // Container 和 Text
+    const container = new Container([new Text("ab\ncd"), new Text(""), new Text("xyz", style.red)]);
+    assert.deepEqual(container.render(10).map((line) => line.replace(/\x1b\[\d+m/g, "")), ["ab", "cd", "xyz"]);
+}
+
+console.log("tui smoke ok");

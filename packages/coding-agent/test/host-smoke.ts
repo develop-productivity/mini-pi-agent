@@ -18,6 +18,7 @@ assert.throws(() => parseHostArgs(["--session", "--session-dir"]), /需要一个
 assert.throws(() => parseHostArgs(["--bogus"]), /未知参数/);
 assert.deepEqual(parseHostArgs(["--mode", "print", "hello", "world"]), { mode: "print", messages: ["hello", "world"] });
 assert.deepEqual(parseHostArgs(["--mode", "rpc"]), { mode: "rpc" });
+assert.deepEqual(parseHostArgs(["--mode", "tui"]), { mode: "tui" });
 assert.throws(() => parseHostArgs(["--mode", "web"]), /--mode 只能是/);
 assert.throws(() => parseHostArgs(["--mode"]), /需要一个值/);
 assert.deepEqual(parseHostArgs(["--confirm-dangerous"]), { confirmDangerous: true });
@@ -60,6 +61,7 @@ assert.equal(resolveHostOptions({ confirmDangerous: true }, env, cwd).confirmDan
 assert.equal(resolveHostOptions({}, env, cwd).questionTool, true);
 assert.equal(resolveHostOptions({ mode: "interactive" }, env, cwd).questionTool, true);
 assert.equal(resolveHostOptions({ mode: "rpc" }, env, cwd).questionTool, true);
+assert.equal(resolveHostOptions({ mode: "tui" }, env, cwd).questionTool, true);
 assert.ok(!("questionTool" in resolveHostOptions({ mode: "print", messages: ["hi"] }, env, cwd)), "print 模式不应带 questionTool 键");
 assert.deepEqual(hostExtensionTools(resolveHostOptions({}, env, cwd)).map((tool) => tool.name), ["question"]);
 assert.deepEqual(hostExtensionTools(resolveHostOptions({ mode: "print", messages: ["hi"] }, env, cwd)), []);

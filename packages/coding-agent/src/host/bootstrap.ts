@@ -65,7 +65,7 @@ export function resolveHostOptions(
     const mcpConfig = args.mcpConfig
         ? { path: resolve(cwd, args.mcpConfig), required: true }
         : { path: join(home, ".mini-pi", "mcp.json"), required: false };
-    // question 工具要弹对话框：只在有 UI 的模式（interactive、rpc）装；不传 --mode 时是 interactive
+    // question 工具要弹对话框：只在有 UI 的模式（interactive、rpc、tui）装；不传 --mode 时是 interactive
     const questionTool = (args.mode ?? "interactive") !== "print";
     return {
         cwd, api, model, sessionPath, mcpConfig,

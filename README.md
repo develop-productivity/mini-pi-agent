@@ -82,6 +82,17 @@ callLLM       demo/min_agent_loop.ts 里这个函数还包含一层"格式翻译
               demo/agent_mock.ts 里没有这层，因为它压根不碰网络
 ```
 
+## 运行 coding agent
+
+```bash
+npm run cli                      # interactive（readline，默认模式）
+npm run tui                      # 终端界面：对话记录 + 固定在底部的输入框和状态栏
+npm run cli -- --mode print "现在几点？"   # 单次运行
+npm run cli -- --mode rpc        # stdin/stdout JSONL
+```
+
+`PROVIDER=mock` 不需要 key。tui 模式用差分渲染（参考 pi-tui）：每次只重写变化的行，模型输出时不会打断正在输入的内容；运行中回车是插话（steer），Esc 中止；对话框用 ↑↓ 选择、回车确认、Esc 取消；Ctrl+D 或 `/exit` 退出。需要在终端里运行（不支持管道）。
+
 ## MCP
 
 在 `~/.mini-pi/mcp.json` 里配置 MCP server（格式参考 pi），启动时自动连接，工具名为 `mcp__<server>__<tool>`。也可以用 `--mcp-config <path>` 指定别的配置文件；不读项目目录里的配置。只支持 stdio。
@@ -98,7 +109,7 @@ server 需要的密钥（如上面的 `AMAP_MAPS_API_KEY`）可以放在 `.env` 
 
 ## question 工具
 
-interactive 和 rpc 模式下，模型可以调用 `question` 工具：给出一个问题和几个选项，由用户选择，选中的结果交回模型（参考 pi 的 question 示例）。interactive 模式在终端里显示选项；rpc 模式通过 `extension_ui_request` 交给调用方回答。用户取消时模型会收到 `User cancelled the selection`。print 模式没有界面，不装这个工具；输入关闭后（比如管道输入读完）也按没有界面处理，模型会被告知改在回复里提问。
+interactive、tui 和 rpc 模式下，模型可以调用 `question` 工具：给出一个问题和几个选项，由用户选择，选中的结果交回模型（参考 pi 的 question 示例）。interactive 模式在终端里显示编号，tui 模式用 ↑↓ 选择；rpc 模式通过 `extension_ui_request` 交给调用方回答。用户取消时模型会收到 `User cancelled the selection`。print 模式没有界面，不装这个工具；输入关闭后（比如管道输入读完）也按没有界面处理，模型会被告知改在回复里提问。
 
 **rpc 调用方必须处理 `extension_ui_request`**（至少回 `{ "type": "extension_ui_response", "id": ..., "cancelled": true }`）：question 不设超时，不回答的话这一轮会一直等，直到 abort 或关闭 stdin。
 

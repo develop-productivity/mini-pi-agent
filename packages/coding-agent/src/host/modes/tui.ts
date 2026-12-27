@@ -1,0 +1,247 @@
+/**
+ * tui 模式：差分渲染的终端界面（设计见 docs/designs/2026-12-27-tui-host.md，参考 pi 的 interactive TUI）。
+ *
+ * 界面从上到下：标题、对话记录、横线、输入框（对话框打开时换成选择列表）、状态栏。
+ * session 事件仍由 createRenderer 翻译，这里只提供另一种 AgentUI：写进对话记录组件、更新状态栏，然后请求重画。
+ *
+ * 按键：
+ * - Enter：空闲时发送 prompt；运行中作为 steer 发出；/exit 退出，/compact 压缩
+ * - Esc：运行中中止
+ * - Ctrl+C：运行中中止；空闲时输入框有内容就清空，没有就退出
+ * - Ctrl+D：输入框为空且空闲时退出
+ * - 对话框打开时：↑↓ 选择，Enter 确认，Esc / Ctrl+C 取消
+ *
+ * 返回的 Promise 在用户退出、且当前运行结束后 resolve；dispose 和退出进程由 cli.ts 负责。
+ */
+import type { CodingAgentSession } from "../../runtime/coding-agent-session.ts";
+import type { DialogOptions, ExtensionUI } from "../../extensions/types.ts";
+import { createRenderer } from "../renderer.ts";
+import type { AgentUI, HostOptions } from "../types.ts";
+import { Container, Divider, Editor, SelectList, Text, Transcript } from "../../tui/components.ts";
+import { parseKeys } from "../../tui/keys.ts";
+import { Renderer } from "../../tui/renderer.ts";
+import { ProcessTerminal, type Terminal } from "../../tui/terminal.ts";
+import { style } from "../../tui/text.ts";
+
+/** 按 renderer 输出的前缀给对话记录的行上色（renderer 只输出文字，不知道颜色）。 */
+function paintFor(text: string): (line: string) => string {
+    if (text.startsWith("→ ")) return style.yellow; // 工具调用
+    if (text.startsWith("  ✓")) return style.green;
+    if (text.startsWith("  ✗") || text.startsWith("[")) return style.red; // 工具失败、[error] / [aborted] / [压缩失败]
+    if (text.startsWith("(")) return style.dim; // 提示
+    return (line) => line;
+}
+
+export function runTuiMode(session: CodingAgentSession, options: HostOptions, terminal: Terminal = new ProcessTerminal()): Promise<void> {
+    const header = new Text(`mini-pi · provider=${options.api.provider} · model=${options.model}\nsession: ${options.sessionPath}`, style.dim);
+    const transcript = new Transcript();
+    const editor = new Editor();
+    const status = new Text("", style.dim);
+    // 输入框所在的位置：对话框打开时换成选择列表
+    const inputSlot = new Container([editor]);
+    const root = new Container([header, transcript, new Divider(), inputSlot, status]);
+    const renderer = new Renderer(terminal, root);
+
+    let running: Promise<void> | undefined;
+    let compacting = false;
+    let statusText = "";
+    let exiting = false;
+    /** 当前打开的对话框的收尾函数（取消时调用）；同一时间只开一个，后来的排队。 */
+    let closeDialog: ((choice: string | undefined) => void) | undefined;
+    let dialogQueue: Promise<unknown> = Promise.resolve();
+
+    function updateStatus(): void {
+        const state = compacting
+            ? "压缩中 · Ctrl+C 中止"
+            : running
+              ? `${statusText || "运行中"} · 回车插话 · Esc 中止`
+              : "回车发送 · /compact 压缩 · Ctrl+C 退出";
+        status.text = `${options.model} · ${state}`;
+        renderer.requestRender();
+    }
+
+    // AgentUI：renderer（事件翻译器）写到这里，最后都变成对话记录里的行
+    const ui: AgentUI = {
+        write: (text) => {
+            transcript.append(text);
+            renderer.requestRender();
+        },
+        writeLine: (text) => {
+            transcript.append(`${text}\n`, paintFor(text));
+            renderer.requestRender();
+        },
+        setStatus: (text) => {
+            statusText = text;
+            updateStatus();
+        },
+    };
+    session.subscribe(createRenderer(ui));
+    session.subscribe((event) => {
+        if (event.type === "compaction_start") compacting = true;
+        if (event.type === "compaction_end") compacting = false;
+    });
+
+    /** 打开一个选择对话框：输入框换成选择列表，选完（或取消、abort、超时）后换回来。 */
+    function openDialog(title: string, choices: readonly string[], options: DialogOptions): Promise<string | undefined> {
+        const run = () =>
+            new Promise<string | undefined>((resolve) => {
+                if (options.signal.aborted || exiting) {
+                    resolve(undefined);
+                    return;
+                }
+                const list = new SelectList(title, choices);
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const finish = (choice: string | undefined) => {
+                    if (closeDialog !== finish) return; // 已经收尾过
+                    closeDialog = undefined;
+                    if (timer !== undefined) clearTimeout(timer);
+                    options.signal.removeEventListener("abort", onAbort);
+                    inputSlot.children = [editor];
+                    renderer.requestRender();
+                    resolve(choice);
+                };
+                const onAbort = () => finish(undefined);
+                list.onDone = finish;
+                closeDialog = finish;
+                options.signal.addEventListener("abort", onAbort, { once: true });
+                if (options.timeout !== undefined) timer = setTimeout(() => finish(undefined), options.timeout);
+                inputSlot.children = [list];
+                renderer.requestRender();
+            });
+        // 排队：上一个对话框关掉之后再开下一个（then 的两个参数都是 run：上一个怎么结束都不影响下一个）
+        const next = dialogQueue.then(run, run);
+        dialogQueue = next;
+        return next;
+    }
+
+    const extensionUI: ExtensionUI = {
+        confirm: async (title, message, dialogOptions) => (await openDialog(`${title}: ${message}`, ["Yes", "No"], dialogOptions)) === "Yes",
+        select: (title, choices, dialogOptions) => openDialog(title, choices, dialogOptions),
+    };
+    session.bindExtensions({ ui: extensionUI });
+
+    async function run(text: string): Promise<void> {
+        transcript.append(`> ${text}\n`, style.cyan);
+        try {
+            await session.prompt(text);
+        } catch (error) {
+            ui.writeLine(`[error] ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            running = undefined;
+            updateStatus();
+        }
+    }
+
+    async function compact(): Promise<void> {
+        compacting = true;
+        updateStatus();
+        try {
+            await session.compact();
+        } catch {
+            // 失败（含中止）已经由 renderer 收到 compaction_end { errorMessage } 显示过
+        } finally {
+            compacting = false;
+            running = undefined;
+            updateStatus();
+        }
+    }
+
+    /** 中止当前运行：先取回排队的 steer / follow-up 放回输入框（和 interactive 一样），再 abort。 */
+    function abort(): void {
+        const { steering, followUp } = session.clearQueue();
+        const restored = [editor.text, ...steering, ...followUp].filter(Boolean).join(" ");
+        editor.setText(restored);
+        session.abort();
+        ui.writeLine("(已中止)");
+    }
+
+    editor.onSubmit = (raw) => {
+        const text = raw.trim();
+        if (text === "/exit") {
+            exit();
+            return;
+        }
+        if (compacting) {
+            editor.setText(raw); // 压缩中不能发：放回输入框，压缩结束后再发
+            ui.writeLine("(压缩中：输入已保留；Ctrl+C 中止压缩)");
+            return;
+        }
+        if (text === "/compact") {
+            if (running) {
+                ui.writeLine("(运行中不能压缩：等本轮结束，或 Esc 中止后再试)");
+                return;
+            }
+            running = compact();
+            return;
+        }
+        if (!text) return;
+        if (running) {
+            session.steer(text);
+            ui.writeLine(`(已排队，本轮工具执行完后插入：${text})`);
+            return;
+        }
+        running = run(text);
+        updateStatus();
+    };
+
+    function onKey(input: string): void {
+        for (const key of parseKeys(input)) {
+            if (exiting) return;
+            // 对话框打开时，按键都交给它（包括 Esc、Ctrl+C：取消对话框，不中止整个运行）
+            if (inputSlot.children[0] !== editor) {
+                inputSlot.children[0]!.handleInput?.(key);
+                continue;
+            }
+            if (key.name === "escape") {
+                if (running && !compacting) abort();
+                else if (compacting) session.abort();
+                continue;
+            }
+            if (key.name === "ctrl-c") {
+                if (compacting) session.abort();
+                else if (running) abort();
+                else if (editor.text) editor.setText("");
+                else exit();
+                continue;
+            }
+            if (key.name === "ctrl-d") {
+                if (!running && !editor.text) exit();
+                continue;
+            }
+            editor.handleInput(key);
+        }
+        renderer.requestRender();
+    }
+
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+    });
+
+    /** 退出：不再接受输入；没人能回答对话框了，解绑 UI 并取消打开的对话框；等当前运行结束，恢复终端。 */
+    async function exit(): Promise<void> {
+        if (exiting) return;
+        exiting = true;
+        session.bindExtensions({ ui: undefined });
+        closeDialog?.(undefined);
+        if (running) await running;
+        renderer.render(); // 把最后的状态画出来再停
+        renderer.stop();
+        terminal.stop();
+        resolveDone();
+    }
+
+    try {
+        terminal.start({
+            onInput: onKey,
+            onResize: () => renderer.requestRender(),
+            onEnd: () => void exit(),
+        });
+    } catch (error) {
+        session.bindExtensions({ ui: undefined });
+        return Promise.reject(error);
+    }
+    updateStatus();
+    renderer.render();
+    return done;
+}

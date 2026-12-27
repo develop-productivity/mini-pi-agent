@@ -39,7 +39,7 @@ export interface HostOptions {
     /** 来自 --confirm-dangerous：为 true 时给 session 装上权限确认 extension（createPermissionGate）。 */
     confirmDangerous?: boolean;
     /**
-     * 运行模式有对话框 UI（interactive、rpc）时为 true：给 session 装上 question 工具（createQuestionTool）。
+     * 运行模式有对话框 UI（interactive、rpc、tui）时为 true：给 session 装上 question 工具（createQuestionTool）。
      * print 模式没有 UI，不装：装了模型也只会拿到"没有 UI"的错误。
      */
     questionTool?: boolean;

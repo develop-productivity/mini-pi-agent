@@ -1,0 +1,206 @@
+/**
+ * tui 模式端到端：假终端 + mock 模型。检查屏幕内容、按键、extension 对话框、中止和退出。
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Type } from "typebox";
+import { createMockApi, type MockOptions } from "@mini-pi/ai";
+import { defineTool } from "@mini-pi/agent";
+import { createPermissionGate, createQuestionTool, createSession } from "../src/index.ts";
+import { runTuiMode } from "../src/host/modes/tui.ts";
+import type { HostOptions } from "../src/host/types.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
+
+const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check: () => boolean, what: string, vt: VirtualTerminal): Promise<void> {
+    for (let i = 0; i < 300; i++) {
+        if (check()) return;
+        await tick();
+    }
+    assert.fail(`等待超时：${what}\n屏幕：\n${vt.text()}`);
+}
+
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`超时：${what}`)), ms);
+    });
+    try {
+        return await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+const echo = defineTool({
+    name: "echo",
+    description: "Echo",
+    parameters: Type.Object({ text: Type.String() }),
+    execute: async ({ text }) => `echo: ${text}`,
+});
+const hang = defineTool({
+    name: "hang",
+    description: "Waits until aborted",
+    parameters: Type.Object({}),
+    execute: (_args, ctx) =>
+        new Promise<string>((_, reject) => {
+            ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+});
+
+const dir = mkdtempSync(join(tmpdir(), "mini-pi-tui-mode-"));
+let sessionCount = 0;
+
+/** 建一个 session 并在假终端上跑 tui 模式。 */
+async function start(script: NonNullable<MockOptions["script"]>, extra: { toolHooks?: Parameters<typeof createSession>[0]["toolHooks"] } = {}) {
+    const api = createMockApi({ script });
+    const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+    const { session } = await createSession({
+        model: "mock",
+        streamFn: (request) => api.stream(request),
+        tools: [echo, hang],
+        extensionTools: [createQuestionTool()],
+        sessionPath,
+        cwd: dir,
+        ...extra,
+    });
+    const options: HostOptions = { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath };
+    const vt = new VirtualTerminal(60, 20);
+    const done = runTuiMode(session, options, vt);
+    await tick();
+    return { session, vt, done };
+}
+
+try {
+    {
+        // 一轮对话：输入框打字、回车发送；对话记录显示用户的话、工具调用和结果、模型回复；状态栏随状态变化
+        const { session, vt, done } = await start([
+            { text: "", toolCalls: [{ name: "echo", arguments: { text: "hi" } }] },
+            { text: "All done: 中文也可以" },
+        ]);
+        assert.ok(vt.text().includes("mini-pi · provider=mock"), "标题");
+        assert.ok(vt.text().includes("回车发送"), "空闲时的状态栏");
+        assert.equal(vt.cursorVisible, true, "输入框显示光标");
+
+        vt.input("hello");
+        await waitFor(() => vt.screen().some((line) => line === "› hello"), "输入框显示输入", vt);
+        vt.input("\r");
+        await waitFor(() => vt.text().includes("All done: 中文也可以"), "模型回复", vt);
+        const text = vt.text();
+        assert.ok(text.includes("> hello"), "用户的话");
+        assert.ok(text.includes('→ echo {"text":"hi"}'), "工具调用");
+        assert.ok(text.includes("✓ echo: hi"), "工具结果");
+        await waitFor(() => vt.text().includes("回车发送"), "回到空闲", vt);
+        assert.ok(vt.screen().some((line) => line === "›"), "发送后输入框清空");
+
+        // 退出：Ctrl+D（输入框为空）→ 恢复终端
+        vt.input("\x04");
+        await within(done, 2000, "Ctrl+D 退出");
+        assert.equal(vt.stopped, true);
+        assert.equal(vt.cursorVisible, true);
+        await session.dispose();
+    }
+
+    {
+        // question 对话框：输入框换成选择列表，↓ 回车选第二项；选完换回输入框
+        const { session, vt, done } = await start([
+            { text: "", toolCalls: [{ name: "question", arguments: { question: "Which database?", options: ["Postgres", "SQLite"] } }] },
+            { text: "ok" },
+        ]);
+        vt.input("pick one\r");
+        await waitFor(() => vt.text().includes("Which database?"), "对话框", vt);
+        assert.ok(vt.text().includes("❯ Postgres"));
+        assert.ok(vt.text().includes("↑↓ 选择"));
+        assert.ok(!vt.screen().some((line) => line.startsWith("›")), "对话框打开时不显示输入框");
+        vt.input("\x1b[B");
+        await waitFor(() => vt.text().includes("❯ SQLite"), "↓ 移动选择", vt);
+        vt.input("\r");
+        await waitFor(() => vt.text().includes("✓ User selected: SQLite"), "选择结果交回模型", vt);
+        await waitFor(() => vt.screen().some((line) => line.startsWith("›")), "换回输入框", vt);
+        assert.ok(!vt.screen().some((line) => line.includes("❯")), "选择列表已关闭");
+        vt.input("\x03"); // Ctrl+C：空闲且输入框为空 → 退出
+        await within(done, 2000, "Ctrl+C 退出");
+        await session.dispose();
+    }
+
+    {
+        // 权限确认的 confirm 对话框：Yes / No 两项；Esc 取消 → 拦截
+        const { session, vt, done } = await start(
+            [{ text: "", toolCalls: [{ name: "echo", arguments: { text: "rm -rf build" } }] }, { text: "ok" }],
+            {
+                toolHooks: [
+                    {
+                        // echo 的参数当作 bash 命令交给 gate（只为了在测试里触发 confirm）
+                        beforeToolCall: (call, ctx) =>
+                            createPermissionGate({ patterns: [/rm -rf/] }).beforeToolCall!({ ...call, toolName: "bash", args: { command: call.args.text } }, ctx),
+                    },
+                ],
+            },
+        );
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("Allow once"), "权限确认对话框", vt);
+        vt.input("\x1b"); // Esc：取消
+        await waitFor(() => vt.text().includes("✗"), "被拦截", vt);
+        assert.ok(vt.text().includes("Blocked"), vt.text());
+        vt.input("\x04");
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+
+    {
+        // 运行中：回车作为 steer；Esc 中止，排队的输入放回输入框
+        const { session, vt, done } = await start([{ text: "", toolCalls: [{ name: "hang", arguments: {} }] }, { text: "never" }]);
+        vt.input("start\r");
+        await waitFor(() => vt.text().includes("→ hang"), "工具开始执行", vt);
+        assert.ok(vt.text().includes("Esc 中止"), "运行中的状态栏");
+        vt.input("later\r");
+        await waitFor(() => vt.text().includes("(已排队"), "steer", vt);
+        vt.input("\x1b");
+        await waitFor(() => vt.text().includes("(已中止)"), "中止", vt);
+        await waitFor(() => vt.text().includes("回车发送"), "回到空闲", vt);
+        assert.ok(vt.screen().some((line) => line === "› later"), `排队的输入放回输入框：\n${vt.text()}`);
+        vt.input("\x03"); // 输入框有内容：Ctrl+C 只清空
+        await waitFor(() => vt.screen().some((line) => line === "›"), "Ctrl+C 清空输入框", vt);
+        assert.equal(vt.stopped, false);
+        vt.input("/exit\r");
+        await within(done, 2000, "/exit 退出");
+        await session.dispose();
+    }
+
+    {
+        // 输入关闭（stdin 结束）：对话框按取消关闭，等这一轮结束后退出
+        const { session, vt, done } = await start([
+            { text: "", toolCalls: [{ name: "question", arguments: { question: "Q?", options: ["A", "B"] } }] },
+            { text: "after" },
+        ]);
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("Q?"), "对话框", vt);
+        vt.end();
+        await within(done, 2000, "输入关闭后退出");
+        assert.ok(vt.text().includes("User cancelled the selection"), vt.text());
+        assert.equal(vt.stopped, true);
+        await session.dispose();
+    }
+
+    {
+        // 窄终端：长回复按宽度折行，内容不丢
+        const api = createMockApi({ script: [{ text: "abcdefghijklmnopqrstuvwxyz0123456789" }] });
+        const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+        const { session } = await createSession({ model: "mock", streamFn: (request) => api.stream(request), tools: [echo], sessionPath, cwd: dir });
+        const vt = new VirtualTerminal(12, 30);
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt);
+        vt.input("hi\r");
+        await waitFor(() => vt.text().includes("yz012345678"), "折行后的回复", vt);
+        assert.ok(vt.screen().every((line) => line.length <= 12));
+        vt.input("\x04");
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+} finally {
+    rmSync(dir, { recursive: true, force: true });
+}
+
+console.log("tui mode smoke ok");

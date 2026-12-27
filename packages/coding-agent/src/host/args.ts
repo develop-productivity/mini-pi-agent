@@ -1,16 +1,16 @@
 /**
  * Host 的命令行参数（参考 pi 的 cli/args.ts，只保留需要的几个）。
  *
- *   --mode <interactive|print|rpc>   运行模式，默认 interactive
+ *   --mode <interactive|print|rpc|tui>   运行模式，默认 interactive
  *   --session <path>                 直接打开 / 创建这个 session 文件（优先级最高）
  *   --session-dir <dir>              session 文件存放目录，覆盖环境变量 MINI_PI_SESSION_DIR
  *   --confirm-dangerous              危险的 bash 命令执行前确认（默认不确认）
  *   --mcp-config <path>              MCP 配置文件，覆盖默认的 ~/.mini-pi/mcp.json
  *   其余不以 -- 开头的参数            print 模式要依次发送的消息
  */
-export type HostMode = "interactive" | "print" | "rpc";
+export type HostMode = "interactive" | "print" | "rpc" | "tui";
 
-const MODES: readonly HostMode[] = ["interactive", "print", "rpc"];
+const MODES: readonly HostMode[] = ["interactive", "print", "rpc", "tui"];
 
 export interface HostArgs {
     mode?: HostMode;

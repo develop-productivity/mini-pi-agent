@@ -1,0 +1,224 @@
+/**
+ * TUI 组件（参考 pi-tui 的 components，只做这个界面要用的几个）。
+ * 每个组件只负责"按宽度把自己画成行"和"处理按键"，不直接写终端；内容变了由使用者调用 renderer.requestRender()。
+ */
+import type { Component } from "./renderer.ts";
+import type { Key } from "./keys.ts";
+import { CURSOR_MARKER, style, wrapText } from "./text.ts";
+
+/** 竖直排列子组件。children 可以随时替换（比如输入框和对话框互换）。 */
+export class Container implements Component {
+    constructor(public children: Component[] = []) {}
+
+    render(width: number): string[] {
+        return this.children.flatMap((child) => child.render(width));
+    }
+}
+
+/** 一段文字：自动折行，每行可以上色。 */
+export class Text implements Component {
+    constructor(
+        public text = "",
+        public paint: (line: string) => string = (line) => line,
+    ) {}
+
+    render(width: number): string[] {
+        if (this.text === "") return [];
+        return wrapText(this.text, width).map(this.paint);
+    }
+}
+
+/** 一条横线，宽度跟着终端走。 */
+export class Divider implements Component {
+    render(width: number): string[] {
+        return [style.dim("─".repeat(Math.max(1, width)))];
+    }
+}
+
+/**
+ * 对话记录：按"逻辑行"存（一条消息里的 \n 分开的每一段），可以继续往最后一行后面追加（流式输出）。
+ * 折行结果按宽度缓存：历史很长时每帧只需要重新折最后一行。
+ */
+export class Transcript implements Component {
+    private readonly lines: { text: string; paint: (line: string) => string }[] = [];
+    /** 最后一行是否还"开着"（上一次追加没有以 \n 结尾，下一次追加接在它后面）。 */
+    private open = false;
+    private cache = new Map<number, string[]>();
+    private cacheWidth = 0;
+
+    /**
+     * 追加文字。text 按 \n 分段：第一段接在开着的最后一行后面（流式输出），其余每段新开一行；
+     * 以 \n 结尾表示这一行结束（不新开空行）。paint 只对新开的行生效。
+     */
+    append(text: string, paint: (line: string) => string = (line) => line): void {
+        if (text === "") return;
+        const parts = text.split("\n");
+        parts.forEach((part, index) => {
+            const isLast = index === parts.length - 1;
+            if (index === 0 && this.open) {
+                this.lines.at(-1)!.text += part;
+                this.cache.delete(this.lines.length - 1); // 这一行变了：折行缓存作废
+            } else if (!(isLast && part === "")) {
+                this.lines.push({ text: part, paint });
+            }
+        });
+        this.open = !text.endsWith("\n");
+    }
+
+    /** 当前最后一行是否开着（还在流式追加）。 */
+    get isOpen(): boolean {
+        return this.open;
+    }
+
+    render(width: number): string[] {
+        if (width !== this.cacheWidth) {
+            this.cache.clear();
+            this.cacheWidth = width;
+        }
+        const out: string[] = [];
+        this.lines.forEach((line, index) => {
+            let wrapped = this.cache.get(index);
+            if (!wrapped) {
+                wrapped = wrapText(line.text, width).map(line.paint);
+                this.cache.set(index, wrapped);
+            }
+            out.push(...wrapped);
+        });
+        return out;
+    }
+}
+
+/** 按码点拆字符串（中文、emoji 不会被拆成半个）。 */
+const chars = (text: string) => Array.from(text);
+
+/**
+ * 输入框：单行内容，超宽时折行显示。支持光标移动、插入删除、Ctrl+U / K / W，Enter 提交。
+ * 光标位置用 CURSOR_MARKER 告诉渲染器。
+ */
+export class Editor implements Component {
+    private value: string[] = [];
+    private cursor = 0;
+    /** 提交（Enter）时调用，参数是当前内容；提交后输入框清空。 */
+    onSubmit: (text: string) => void = () => {};
+
+    constructor(private readonly prompt = "› ") {}
+
+    get text(): string {
+        return this.value.join("");
+    }
+
+    setText(text: string): void {
+        this.value = chars(text);
+        this.cursor = this.value.length;
+    }
+
+    handleInput(key: Key): void {
+        switch (key.name) {
+            case "char":
+                this.insert([key.char]);
+                break;
+            case "paste":
+                this.insert(chars(key.text.replace(/\r\n|\r|\n/g, " "))); // 单行输入框：粘贴的换行变成空格
+                break;
+            case "enter": {
+                const text = this.text;
+                this.setText("");
+                this.onSubmit(text);
+                break;
+            }
+            case "backspace":
+                if (this.cursor > 0) {
+                    this.value.splice(this.cursor - 1, 1);
+                    this.cursor--;
+                }
+                break;
+            case "delete":
+                this.value.splice(this.cursor, 1);
+                break;
+            case "left":
+                this.cursor = Math.max(0, this.cursor - 1);
+                break;
+            case "right":
+                this.cursor = Math.min(this.value.length, this.cursor + 1);
+                break;
+            case "home":
+            case "ctrl-a":
+                this.cursor = 0;
+                break;
+            case "end":
+            case "ctrl-e":
+                this.cursor = this.value.length;
+                break;
+            case "ctrl-u":
+                this.value.splice(0, this.cursor);
+                this.cursor = 0;
+                break;
+            case "ctrl-k":
+                this.value.splice(this.cursor);
+                break;
+            case "ctrl-w": {
+                // 删除光标前的一个词：先跳过空格，再删到下一个空格
+                let start = this.cursor;
+                while (start > 0 && this.value[start - 1] === " ") start--;
+                while (start > 0 && this.value[start - 1] !== " ") start--;
+                this.value.splice(start, this.cursor - start);
+                this.cursor = start;
+                break;
+            }
+        }
+    }
+
+    private insert(text: string[]): void {
+        this.value.splice(this.cursor, 0, ...text);
+        this.cursor += text.length;
+    }
+
+    render(width: number): string[] {
+        const before = this.value.slice(0, this.cursor).join("");
+        const after = this.value.slice(this.cursor).join("");
+        // 光标标记宽度为 0，跟着折行一起走；渲染器再把它换成硬件光标
+        return wrapText(`${style.cyan(this.prompt)}${before}${CURSOR_MARKER}${after}`, width);
+    }
+}
+
+/** 选择列表：↑↓ 移动，Enter 确认，Esc 取消。用于 extension 的 confirm / select 对话框。 */
+export class SelectList implements Component {
+    private index = 0;
+    /** 确认时传选中的项，取消时传 undefined。只调用一次。 */
+    onDone: (choice: string | undefined) => void = () => {};
+
+    constructor(
+        private readonly title: string,
+        private readonly choices: readonly string[],
+    ) {}
+
+    handleInput(key: Key): void {
+        switch (key.name) {
+            case "up":
+                this.index = (this.index - 1 + this.choices.length) % this.choices.length;
+                break;
+            case "down":
+            case "tab":
+                this.index = (this.index + 1) % this.choices.length;
+                break;
+            case "enter":
+                this.onDone(this.choices[this.index]);
+                break;
+            case "escape":
+            case "ctrl-c":
+                this.onDone(undefined);
+                break;
+        }
+    }
+
+    render(width: number): string[] {
+        const lines = wrapText(this.title, width).map(style.bold);
+        this.choices.forEach((choice, i) => {
+            const selected = i === this.index;
+            const wrapped = wrapText(`${selected ? "❯ " : "  "}${choice}`, width);
+            lines.push(...wrapped.map((line) => (selected ? style.cyan(line) : line)));
+        });
+        lines.push(...wrapText("↑↓ 选择 · 回车确认 · Esc 取消", width).map(style.dim));
+        return lines;
+    }
+}

@@ -66,7 +66,8 @@ mini-pi-agent/
 │   │       └── executor.ts       # 参数校验 + 统一执行入口
 │   └── coding-agent/src/         # @mini-pi/coding-agent
 │       ├── runtime/              # CodingAgentSession + sdk.ts（createSession，对外唯一组装入口）+ tool-hooks.ts（工具 hook 的组合）
-│       ├── host/                 # args / bootstrap / renderer / cli（入口分发）/ modes（interactive、print、rpc）；TUI 待实现
+│       ├── host/                 # args / bootstrap / renderer / cli（入口分发）/ modes（interactive、print、rpc、tui）
+│       ├── tui/                  # 差分渲染器、终端接口、按键解析、组件（不依赖 session）
 │       ├── tools/builtin.ts      # bash / read_file / write_file / edit_file
 │       ├── session/              # append-only JSONL + buildContext
 │       ├── extensions/           # 给 extension 的能力：ExtensionUI、ExtensionBindings
@@ -165,7 +166,7 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 12. `agent/src/core/events.ts` — 事件总线
 13. `agent/src/core/agent.ts` — 主循环
 14. `coding-agent/src/host/cli.ts` — CLI 宿主
-15. `coding-agent/src/host/tui.ts` — TUI 宿主
+15. `coding-agent/src/tui/` + `host/modes/tui.ts` — TUI 宿主（差分渲染）
 16. `coding-agent/src/plugins/mcp.ts` — MCP 插件（可选）
 17. `coding-agent/src/plugins/skills.ts` — Skills 插件（可选）
 
@@ -186,7 +187,7 @@ agent_loop 不知道、也不需要知道一个 tool 是内置的还是来自 MC
 | append-only JSONL | | |
 | 路径约束 + bash 约束 | | |
 | OpenAI 兼容格式 + mock | Anthropic 原生格式 | DeepSeek、OpenRouter 都走 OpenAI 兼容接口，一种 translator 就够 |
-| TUI 鼠标滚轮翻看之前的内容 | | 长对话必须能往回翻 |
+| TUI 鼠标滚轮翻看之前的内容 | | 长对话必须能往回翻；tui 画在主屏幕上，用终端自己的滚动历史翻看（见 [TUI 设计](designs/2026-12-27-tui-host.md)） |
 | 给插件用的简单确认 UI（允许 / 拒绝） | 复杂的权限弹窗交互 | 权限确认是插件、默认不装（参考 pi）；装了时只需要简单确认 |
 | session：按 storage / projection / types 等职责拆分 | | 复杂运行时的职责需要独立文件 |
 | MCP：按 client / adapter / loader / types 拆分 | | 外部协议和传输生命周期不适合塞进单文件 |
