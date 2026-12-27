@@ -18,6 +18,19 @@ type Line = { type: string; id?: string; [key: string]: unknown };
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** 等 promise 完成；ms 内没完成就失败（比如模式没收尾等待中的对话框），报错直接指出卡在哪。 */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`超时：${what}`)), ms);
+    });
+    try {
+        return await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function waitFor<T>(get: () => T | undefined, what: string): Promise<T> {
     for (let i = 0; i < 200; i++) {
         const value = get();
@@ -99,7 +112,7 @@ try {
             assert.equal(end.isError, false);
             await waitFor(() => lines.find((l) => l.type === "agent_end"), "agent_end");
             input.end();
-            await done;
+            await within(done, 5000, "rpc 模式在输入关闭后结束");
         } finally {
             await host.dispose();
         }
@@ -127,7 +140,7 @@ try {
                 : runInteractiveMode(host.session, options, { input, output });
             // 一行输入后马上关闭：这一轮还在跑，模型调用 question 时已经没人能回答
             input.end(mode === "rpc" ? `${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n` : "go\n");
-            await done;
+            await within(done, 5000, `${mode} 模式在输入关闭后结束`);
         } finally {
             await host.dispose();
         }
@@ -153,7 +166,7 @@ try {
                 ? runRpcMode(host.session, { input, output })
                 : runInteractiveMode(host.session, options, { input, output });
             input.end(mode === "rpc" ? `${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n` : "go\n");
-            await done;
+            await within(done, 5000, `${mode} 模式在输入关闭后结束`);
         } finally {
             await host.dispose();
         }
@@ -183,13 +196,40 @@ try {
             input.write(`${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n`);
             await waitFor(() => lines.find((l) => l.type === "extension_ui_request"), "extension_ui_request");
             input.end(); // 对话框弹出后、回答之前关闭输入
-            await done;
+            await within(done, 5000, "rpc 模式在输入关闭后结束");
             const end = lines.find((l) => l.type === "tool_execution_end");
             assert.equal(end?.result, "User cancelled the selection");
             assert.equal(end?.isError, false);
         } finally {
             await host.dispose();
         }
+    }
+
+    // interactive 同样：对话框（编号列表）显示后、回答之前关闭输入 → question 按取消返回
+    {
+        const { streamFn } = mockStream(questionCall);
+        const options = hostOptions({});
+        const host = await createHostSession(options, { streamFn });
+        const ends: { result: string; isError: boolean }[] = [];
+        host.session.subscribe((event) => {
+            if (event.type === "tool_execution_end") ends.push({ result: event.result, isError: event.isError });
+        });
+        const input = new PassThrough();
+        const output = new PassThrough();
+        let text = "";
+        output.on("data", (chunk) => {
+            text += String(chunk);
+        });
+        try {
+            const done = runInteractiveMode(host.session, options, { input, output });
+            input.write("go\n");
+            await waitFor(() => (text.includes("1) Postgres") ? true : undefined), "interactive 显示 question 的选项");
+            input.end();
+            await within(done, 5000, "interactive 模式在输入关闭后结束");
+        } finally {
+            await host.dispose();
+        }
+        assert.deepEqual(ends, [{ result: "User cancelled the selection", isError: false }]);
     }
 } finally {
     rmSync(dir, { recursive: true, force: true });
