@@ -326,6 +326,23 @@ try {
     }
 
     {
+        // assistant 的回复按 Markdown 渲染：不出现 ** 和 ```，代码块有语言标签
+        const { session, vt, done } = await start([{ text: "**Done**: run `npm test`\n\n```bash\nnpm test\n```\n\n- one\n- two" }]);
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("• two"), "Markdown 回复", vt);
+        const screen = vt.screen();
+        assert.ok(screen.includes("Done: run npm test"), vt.text());
+        assert.ok(screen.some((line) => line.startsWith("─ bash ─")));
+        assert.ok(screen.includes("  npm test"));
+        assert.ok(screen.includes("• one"));
+        assert.ok(!vt.text().includes("**") && !vt.text().includes("```"));
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束", vt);
+        vt.input("\x04");
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+
+    {
         // 窄终端：长回复按宽度折行，内容不丢
         const api = createMockApi({ script: [{ text: "abcdefghijklmnopqrstuvwxyz0123456789" }] });
         const sessionPath = join(dir, `s${++sessionCount}.jsonl`);

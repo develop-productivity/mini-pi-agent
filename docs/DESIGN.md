@@ -67,7 +67,7 @@ mini-pi-agent/
 │   └── coding-agent/src/         # @mini-pi/coding-agent
 │       ├── runtime/              # CodingAgentSession + sdk.ts（createSession，对外唯一组装入口）+ tool-hooks.ts（工具 hook 的组合）
 │       ├── host/                 # args / bootstrap / renderer / cli（入口分发）/ modes（interactive、print、rpc、tui）
-│       ├── tui/                  # 差分渲染器、终端接口、按键解析、组件（不依赖 session）
+│       ├── tui/                  # 差分渲染器、终端接口、按键解析、组件、Markdown 渲染和代码高亮（不依赖 session）
 │       ├── tools/builtin.ts      # bash / read_file / write_file / edit_file
 │       ├── session/              # append-only JSONL + buildContext
 │       ├── extensions/           # 给 extension 的能力：ExtensionUI、ExtensionBindings

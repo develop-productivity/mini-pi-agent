@@ -101,7 +101,8 @@ export class Renderer {
                 cursor = { row: i, col: visibleWidth(line.slice(0, at)) };
                 line = line.slice(0, at) + line.slice(at + CURSOR_MARKER.length);
             }
-            if (visibleWidth(line) > width) line = truncateToWidth(line, width);
+            // 截断后行尾的颜色可能没关（关颜色的码在被截掉的部分里）：有颜色码就补一个重置，免得漏到后面的行
+            if (visibleWidth(line) > width) line = truncateToWidth(line, width) + (line.includes("\x1b[") ? "\x1b[0m" : "");
             lines[i] = line;
         }
         return cursor ? { lines, cursor } : { lines };

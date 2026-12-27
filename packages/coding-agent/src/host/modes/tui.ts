@@ -18,6 +18,7 @@ import type { DialogOptions, ExtensionUI } from "../../extensions/types.ts";
 import { createRenderer } from "../renderer.ts";
 import type { AgentUI, HostOptions } from "../types.ts";
 import { Container, Divider, Editor, SelectList, Text, Transcript } from "../../tui/components.ts";
+import { Markdown } from "../../tui/markdown.ts";
 import { KeyParser, type Key } from "../../tui/keys.ts";
 import { Renderer } from "../../tui/renderer.ts";
 import { ProcessTerminal, type Terminal } from "../../tui/terminal.ts";
@@ -86,10 +87,8 @@ export function runTuiMode(
 
     // AgentUI：renderer（事件翻译器）写到这里，最后都变成对话记录里的行
     const ui: AgentUI = {
-        write: (text) => {
-            transcript.append(text, undefined, true); // 流式片段
-            renderer.requestRender();
-        },
+        // assistant 的流式文字不走这里：下面直接订阅 message_* 事件，写进 Markdown 块（见 docs/designs/2026-12-27-tui-markdown.md）
+        write: () => {},
         writeLine: (text) => {
             // renderer 用 writeLine("") 结束流式输出的那一行；这一行已经结束了（比如中止时已经换过行）就不再多出一个空行
             if (text === "" && !transcript.isOpen) return;
@@ -104,6 +103,19 @@ export function runTuiMode(
         },
     };
     session.subscribe(createRenderer(ui));
+    // assistant 的回复：每条消息一个 Markdown 块，流式追加，渲染时整条按 Markdown 解析（结果按文字 + 宽度缓存）
+    let reply: Markdown | undefined;
+    session.subscribe((event) => {
+        if (event.type === "message_start" && event.message.role === "assistant") {
+            reply = new Markdown();
+            transcript.addBlock(reply);
+        } else if (event.type === "message_update" && event.message.role === "assistant" && event.delta) {
+            reply?.append(event.delta);
+            renderer.requestRender();
+        } else if (event.type === "message_end" && event.message.role === "assistant") {
+            reply = undefined;
+        }
+    });
     const restoreDiagnostics = diagnostics?.route((message) => ui.writeLine(message));
     session.subscribe((event) => {
         if (event.type === "compaction_start") compacting = true;

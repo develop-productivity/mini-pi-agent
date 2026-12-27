@@ -50,7 +50,7 @@ export function charWidth(char: string): number {
 }
 
 /** 把字符串拆成"控制序列"和"单个字符"两种片段：控制序列宽度为 0，原样保留。 */
-function* tokens(text: string): Generator<{ text: string; width: number }> {
+export function* tokens(text: string): Generator<{ text: string; width: number }> {
     let i = 0;
     while (i < text.length) {
         if (text[i] === "\x1b") {

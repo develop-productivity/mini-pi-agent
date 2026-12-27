@@ -91,7 +91,7 @@ npm run cli -- --mode print "现在几点？"   # 单次运行
 npm run cli -- --mode rpc        # stdin/stdout JSONL
 ```
 
-`PROVIDER=mock` 不需要 key。tui 模式用差分渲染（参考 pi-tui）：每次只重写变化的行，模型输出时不会打断正在输入的内容；运行中回车是插话（steer），Esc 中止；对话框用 ↑↓ 选择、回车确认、Esc 取消；Ctrl+D 或 `/exit` 退出。需要在终端里运行（不支持管道）。
+`PROVIDER=mock` 不需要 key。tui 模式用差分渲染（参考 pi-tui）：每次只重写变化的行，模型输出时不会打断正在输入的内容；运行中回车是插话（steer），Esc 中止；对话框用 ↑↓ 选择、回车确认、Esc 取消；Ctrl+D 或 `/exit` 退出。需要在终端里运行（不支持管道）。模型的回复按 Markdown 渲染（标题、列表、引用、表格、链接），代码块按语言高亮（`marked` + `highlight.js`，参考 pi）。
 
 ## MCP
 

@@ -1,0 +1,148 @@
+/**
+ * TUI 的 Markdown 渲染和代码高亮（docs/designs/2026-12-27-tui-markdown.md）。
+ * 除了内容，还检查两条硬性要求：每行不超过宽度、每行结尾没有开着的颜色（否则会漏到状态栏和输入框上）。
+ */
+import assert from "node:assert/strict";
+import { stylesOpenAfter, wrapAnsi } from "../src/tui/ansi-wrap.ts";
+import { Transcript } from "../src/tui/components.ts";
+import { highlightCode } from "../src/tui/highlight.ts";
+import { Markdown, renderMarkdown } from "../src/tui/markdown.ts";
+import { style, visibleWidth } from "../src/tui/text.ts";
+
+const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+
+/** 每行不超宽、结尾没有开着的样式。 */
+function checkLines(lines: string[], width: number, what: string): void {
+    lines.forEach((line, i) => {
+        assert.ok(visibleWidth(line) <= width, `${what} 第 ${i} 行超宽（${visibleWidth(line)} > ${width}）：${JSON.stringify(line)}`);
+        assert.equal(stylesOpenAfter(line), "", `${what} 第 ${i} 行结尾还有开着的样式：${JSON.stringify(line)}`);
+    });
+}
+
+// ---- wrapAnsi：保留颜色的折行 ----
+
+{
+    const lines = wrapAnsi(`aa ${style.bold(`bold text ${style.cyan("cyan words here")} done`)} end`, 10);
+    assert.deepEqual(lines.map(plain), ["aa bold", "text cyan", "words here", "done end"], "按单词折行");
+    checkLines(lines, 10, "wrapAnsi");
+    assert.ok(lines[1]!.startsWith("\x1b[1m"), "折到下一行时重新打开粗体");
+    assert.ok(lines[2]!.startsWith("\x1b[1;36m"), "粗体和颜色都重新打开");
+    assert.deepEqual(wrapAnsi("abcdefghijkl", 5).map(plain), ["abcde", "fghij", "kl"], "没有空格的长单词按字符断");
+    assert.deepEqual(wrapAnsi("中文中文中文", 5).map(plain), ["中文", "中文", "中文"]);
+    assert.deepEqual(wrapAnsi("interface 用于描述对象的形状", 16).map(plain), ["interface 用于描", "述对象的形状"], "中文之间直接断，不退回到上一个空格");
+    assert.deepEqual(wrapAnsi(`${style.red("a\nb")}`, 10).map(plain), ["a", "b"]);
+    assert.ok(wrapAnsi(`${style.red("a\nb")}`, 10)[1]!.startsWith("\x1b[31m"), "颜色跨 \\n 延续");
+    assert.equal(stylesOpenAfter("\x1b[38;5;208mx\x1b[39m"), "");
+    assert.equal(stylesOpenAfter("\x1b[38;5;208mx"), "\x1b[38;5;208m", "256 色也能记住");
+}
+
+// ---- 代码高亮 ----
+
+{
+    const ts = highlightCode('const x = "s"; // note', "ts");
+    assert.ok(ts.includes("\x1b[35mconst"), "关键字上色");
+    assert.ok(ts.includes('\x1b[32m"s"'), "字符串上色");
+    assert.ok(ts.includes("\x1b[90m// note"), "注释上色");
+    assert.equal(plain(ts), 'const x = "s"; // note', "去掉颜色后和原文一样（HTML 实体已还原）");
+    assert.equal(plain(highlightCode("a < b && c > d", "js")), "a < b && c > d");
+    assert.equal(highlightCode("just some words", "nosuchlang"), "just some words", "不认识的语言、识别不出：原样");
+    assert.ok(highlightCode("def f(x):\n    return x\n").includes("\x1b["), "没写语言：自动识别");
+    assert.equal(stylesOpenAfter(highlightCode("/* unterminated", "c")), "", "没结束的注释：highlight.js 也会关上颜色");
+}
+
+// ---- Markdown ----
+
+const sample = [
+    "# 标题 Title",
+    "",
+    "Some **bold**, *italic*, ~~gone~~, `code` and [a link](https://example.com).",
+    "Soft break joins lines.",
+    "",
+    "- first item with a long text that has to wrap at the edge",
+    "- [x] done task",
+    "  1. nested one",
+    "  2. nested two",
+    "",
+    "> quoted **text**",
+    "",
+    "```ts",
+    "const total: number = items.reduce((sum, item) => sum + item.price, 0); // sum",
+    "```",
+    "",
+    "| name | 数量 |",
+    "|---|--:|",
+    "| apple | 3 |",
+    "| 中文 | 12 |",
+    "",
+    "---",
+    "line one  ",
+    "line two <span>html</span> ![pic](p.png)",
+].join("\n");
+
+{
+    const width = 40;
+    const lines = renderMarkdown(sample, width);
+    checkLines(lines, width, "sample");
+    const text = lines.map(plain);
+    assert.equal(text[0], "标题 Title");
+    assert.match(text[1]!, /^═+$/, "一级标题下面有线");
+    assert.ok(text.some((line) => line.startsWith("Some bold, italic, gone, code and a link")), "行内语法去掉符号");
+    assert.ok(text.some((line) => line.includes("(https://example.com)")), "链接显示网址");
+    assert.ok(text.join(" ").includes("(https://example.com). Soft break joins lines."), "软换行接成一段（再按宽度折行）");
+    assert.ok(!text.join("\n").includes("**") && !text.join("\n").includes("`"), "不出现 Markdown 符号");
+    const item = text.findIndex((line) => line.startsWith("• first item"));
+    assert.ok(item >= 0 && text[item + 1]!.startsWith("  ") && !text[item + 1]!.startsWith("   "), "列表折行后的续行和文字对齐");
+    assert.ok(text.some((line) => line === "• ☑ done task"), "任务列表");
+    assert.ok(text.some((line) => line === "    1. nested one"), "嵌套列表缩进");
+    assert.ok(text.some((line) => line === "│ quoted text"), "引用");
+    assert.ok(text.some((line) => line.startsWith("─ ts ─")), "代码块顶部写语言");
+    const codeLines = lines.filter((line) => line.includes("\x1b[35mconst"));
+    assert.equal(codeLines.length, 1, "代码高亮");
+    assert.ok(text.some((line) => line.startsWith("  item.price, 0); // sum") || line.includes("// sum")), "长代码行折行");
+    assert.ok(text.some((line) => line === "name  │ 数量"), "表格表头");
+    assert.ok(text.some((line) => line === "apple │    3"), "表格右对齐");
+    assert.ok(text.some((line) => line === "line one"), "行尾两个空格是硬换行");
+    assert.ok(text.some((line) => line.startsWith("line two") && line.includes("[图片: pic]")), "图片显示说明文字");
+}
+
+{
+    // 窄终端：表格放不下时竖着显示；所有行仍不超宽、不漏色
+    const lines = renderMarkdown(sample, 10); // 表格横着要 12 列
+    checkLines(lines, 10, "narrow");
+    const text = lines.map(plain);
+    assert.ok(text.includes("name: 中文") && text.includes("数量: 12"), "表格竖着显示");
+    // 极窄：缩进最多占一半宽度
+    checkLines(renderMarkdown(sample, 3), 3, "width 3");
+}
+
+{
+    // 流式输出：代码块只写了开头，剩下的都按代码显示；写完后正常收尾
+    const streaming = renderMarkdown("Here:\n\n```python\ndef f(x):\n    return x", 40).map(plain);
+    assert.ok(streaming.includes("─ python " + "─".repeat(31)));
+    assert.ok(streaming.some((line) => line === "  def f(x):"));
+    assert.equal(renderMarkdown("", 40).length, 0);
+    assert.equal(renderMarkdown("   \n", 40).length, 0);
+    // 外来的控制序列先清理
+    assert.deepEqual(renderMarkdown("a\x1b[2Jb", 40).map(plain), ["ab"]);
+}
+
+{
+    // Markdown 组件：结果按"文字 + 宽度"缓存（历史消息不重复解析）
+    const md = new Markdown("**hi**");
+    const first = md.render(20);
+    assert.equal(md.render(20), first, "同样的文字和宽度：直接用缓存");
+    md.append(" there");
+    assert.notEqual(md.render(20), first);
+    assert.deepEqual(md.render(20).map(plain), ["hi there"]);
+
+    // 放进对话记录：块之后的内容另起一行
+    const transcript = new Transcript();
+    transcript.append("> question\n");
+    const reply = new Markdown();
+    transcript.addBlock(reply);
+    reply.append("# Answer\n\nuse `x`");
+    transcript.append("→ tool\n");
+    assert.deepEqual(transcript.render(20).map(plain), ["> question", "Answer", "══════", "", "use x", "→ tool"]);
+}
+
+console.log("tui markdown smoke ok");

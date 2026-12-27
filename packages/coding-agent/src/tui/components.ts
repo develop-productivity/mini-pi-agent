@@ -40,7 +40,8 @@ export class Divider implements Component {
  * 折行结果按宽度缓存：历史很长时每帧只需要重新折最后一行。
  */
 export class Transcript implements Component {
-    private readonly lines: { text: string; paint: (line: string) => string }[] = [];
+    /** 逻辑行；block 不为空时这一项是一个组件（比如 assistant 回复的 Markdown 块），由它自己渲染、自己缓存。 */
+    private readonly lines: { text: string; paint: (line: string) => string; block?: Component }[] = [];
     /** 最后一行是否还"开着"（上一次追加没有以 \n 结尾，下一次追加接在它后面）。 */
     private open = false;
     /** 上一次追加末尾没写完的控制序列。 */
@@ -82,6 +83,16 @@ export class Transcript implements Component {
         this.open = !text.endsWith("\n");
     }
 
+    /**
+     * 追加一个组件块（比如 assistant 回复的 Markdown），之后的内容另起一行。
+     * 块里的内容由调用方直接改（比如 Markdown.append），改完请求重画即可。
+     */
+    addBlock(block: Component): void {
+        this.lines.push({ text: "", paint: (line) => line, block });
+        this.open = false;
+        this.pendingEscape = "";
+    }
+
     /** 当前最后一行是否开着（还在流式追加）。 */
     get isOpen(): boolean {
         return this.open;
@@ -94,6 +105,10 @@ export class Transcript implements Component {
         }
         const out: string[] = [];
         this.lines.forEach((line, index) => {
+            if (line.block) {
+                out.push(...line.block.render(width));
+                return;
+            }
             let wrapped = this.cache.get(index);
             if (!wrapped) {
                 wrapped = wrapText(line.text, width).map(line.paint);

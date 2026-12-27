@@ -17,4 +17,4 @@
 | 12-16 | [MCP 支持 2026-07-28 协议（兼容旧版）](2026-12-16-mcp-protocol-2026-07-28.md) | 已实现 |
 | 12-20 | [extension 工具和 question 工具](2026-12-20-question-tool.md) | 已实现 |
 | 12-27 | [TUI 宿主（差分渲染）](2026-12-27-tui-host.md) | 已实现 |
-| 12-27 | [TUI 的 Markdown 渲染和代码高亮](2026-12-27-tui-markdown.md) | 用户已确认，实现中 |
+| 12-27 | [TUI 的 Markdown 渲染和代码高亮](2026-12-27-tui-markdown.md) | 已实现 |
