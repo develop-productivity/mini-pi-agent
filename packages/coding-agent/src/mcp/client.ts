@@ -83,6 +83,8 @@ export class McpClient {
     private buffer = "";
     private nextId = 1;
     private onDiagnostic?: (message: string) => void
+    /** server 的 stderr：直接显示（inherit）或丢掉（ignore，tui 模式用）。 */
+    private readonly stderr: "inherit" | "ignore"
     /** 正在主动关闭：之后子进程退出是预期内的，不报告。 */
     private closing = false;
     private protocolVersion: string = MODERN_VERSION
@@ -96,13 +98,14 @@ export class McpClient {
         this.name = name;
         this.config = config;
         this.onDiagnostic = options.onDiagnostic
+        this.stderr = options.stderr ?? "inherit"
     }
     // 生命周期
     async start(): Promise<void> {
         this.child = spawn(
             this.config.command, this.config.args ?? [], 
             { 
-                stdio: ["pipe", "pipe", "inherit"], 
+                stdio: ["pipe", "pipe", this.stderr], 
                 env: { ...process.env, ...this.config.env }, // 两个合并，后面的覆盖前面的
                 cwd: this.config.cwd //spawn 收到 undefined 时会用当前目录
             }

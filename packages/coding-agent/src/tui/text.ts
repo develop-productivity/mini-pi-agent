@@ -14,9 +14,16 @@ export const CURSOR_MARKER = "\x1b_mini-pi:cursor\x07";
  */
 const ANSI_PATTERN = /^(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]_][^\x07]*\x07)/;
 
-/** 字符占几列：组合用字符 0 列，全角（东亚宽字符、多数 emoji）2 列，其余 1 列。 */
+/** 默认按 emoji 样式显示的字符（✅ 🚀 等），终端里占 2 列。 */
+const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
+/** 变体选择符 16：跟在字符后面要求按 emoji 样式显示（⚠️ ❤️），也占 2 列。 */
+const VS16 = "\ufe0f";
+
+/** 字符占几列：组合用字符 0 列，全角（东亚宽字符、emoji）2 列，其余 1 列。 */
 export function charWidth(char: string): number {
     const code = char.codePointAt(0) ?? 0;
+    if (char.length > 1 && char.endsWith(VS16)) return 2; // tokens() 把"字符 + VS16"合成一个
+    if (EMOJI_PRESENTATION.test(char)) return 2;
     if (code === 0) return 0;
     if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0; // 控制字符
     if (code >= 0x300 && code <= 0x36f) return 0; // 组合附加符号
@@ -54,7 +61,8 @@ function* tokens(text: string): Generator<{ text: string; width: number }> {
                 continue;
             }
         }
-        const char = String.fromCodePoint(text.codePointAt(i) ?? 0); // 按码点取，emoji 等代理对不会被拆开
+        let char = String.fromCodePoint(text.codePointAt(i) ?? 0); // 按码点取，emoji 等代理对不会被拆开
+        if (text[i + char.length] === VS16) char += VS16; // 后面跟着 VS16：和它合成一个（宽度按 emoji 算）
         yield { text: char, width: charWidth(char) };
         i += char.length;
     }
@@ -89,6 +97,42 @@ export function wrapText(text: string, width: number): string[] {
         lines.push(line);
     }
     return lines;
+}
+
+/** 任何控制序列（CSI、OSC、APC 以及 ESC 加一个字符），用于清理外来文字。 */
+const ANY_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?/g;
+
+/**
+ * 清理要显示的外来文字（模型回复、工具结果、诊断）：
+ * - 去掉所有控制序列：工具输出里的颜色、清屏、光标移动会直接改动屏幕，打乱差分渲染；颜色由组件自己加
+ * - \r\n 变成 \n；单独的 \r（进度条）去掉
+ * - Tab 展开成空格（到下一个 8 列的位置）：终端里 Tab 的宽度取决于光标位置，渲染器算不出
+ * - 其余控制字符去掉
+ */
+export function sanitize(text: string): string {
+    const cleaned = text
+        .replace(ANY_ESCAPE, "")
+        .replace(/\r\n/g, "\n")
+        .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (char) => (char === "\t" ? char : ""));
+    if (!cleaned.includes("\t")) return cleaned;
+    return cleaned
+        .split("\n")
+        .map((line) => {
+            let out = "";
+            let column = 0;
+            for (const char of line) {
+                if (char === "\t") {
+                    const spaces = 8 - (column % 8);
+                    out += " ".repeat(spaces);
+                    column += spaces;
+                } else {
+                    out += char;
+                    column += charWidth(char);
+                }
+            }
+            return out;
+        })
+        .join("\n");
 }
 
 /** 截断到不超过 width 列（渲染器的兜底：组件给的行太宽时不让终端自动折行）。 */

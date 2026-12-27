@@ -8,6 +8,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { McpClient, mcpTool, type McpServerConfig } from "../src/index.ts";
 
 const FAKE_SERVER = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
@@ -283,6 +284,18 @@ try {
     assert.equal(stdoutDuringTest, "", "客户端不能往 stdout 写东西");
 } finally {
     process.stdout.write = stdoutWrite;
+}
+
+// stderr 选项：默认 inherit（server 的 stderr 直接出现在终端）；ignore（tui 模式）时丢掉。用子进程收集它的 stderr 来检查
+{
+    const child = fileURLToPath(new URL("./fixtures/mcp-stderr-child.ts", import.meta.url));
+    const run = (mode: string) => spawnSync(process.execPath, ["--import", "tsx", child, mode], { encoding: "utf8", timeout: 30_000 });
+    const inherit = run("inherit");
+    assert.equal(inherit.status, 0, inherit.stderr);
+    assert.ok(inherit.stderr.includes("fake server noise on stderr"), "inherit：server 的 stderr 照常显示");
+    const ignore = run("ignore");
+    assert.equal(ignore.status, 0, ignore.stderr);
+    assert.ok(!ignore.stderr.includes("fake server noise"), `ignore：server 的 stderr 被丢掉，实际：${ignore.stderr}`);
 }
 
 console.log("mcp client smoke ok");

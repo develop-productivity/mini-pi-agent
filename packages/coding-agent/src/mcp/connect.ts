@@ -23,10 +23,15 @@ export interface McpConnection {
 export interface ConnectMcpOptions {
     /** 交给每个 client：连接之后发生的情况（server 中途退出、看不懂的消息）。 */
     onDiagnostic?: (message: string) => void;
+    /** 交给每个 client：server 的 stderr 去哪（见 McpClientOptions.stderr）。 */
+    stderr?: "inherit" | "ignore";
 }
 
 export async function connectMcpServers(config: McpConfig, options: ConnectMcpOptions = {}): Promise<McpConnection> {
-    const clientOptions = options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {};
+    const clientOptions = {
+        ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
+        ...(options.stderr ? { stderr: options.stderr } : {}),
+    };
     const entries = Object.entries(config.mcpServers);
 
     // 并行连接：一个慢的 server 不拖慢其他的。超时由每个请求自己的 timeout 负责（initialize / tools/list 都是请求）

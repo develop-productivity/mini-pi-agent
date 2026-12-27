@@ -90,6 +90,10 @@ export interface HostSession {
 export interface CreateHostSessionDeps {
     /** MCP 的诊断信息写到哪；默认 stderr（rpc 模式下 stdout 只能有协议数据）。 */
     onDiagnostic?: (message: string) => void;
+    /** 监听器抛错时报告到哪；默认写 stderr。tui 模式写进对话记录（往终端直接写字会打乱画面）。 */
+    onListenerError?: (error: unknown, event: { type: string }) => void;
+    /** MCP server 的 stderr：默认 inherit；tui 模式 ignore（见 McpClientOptions.stderr）。 */
+    mcpStderr?: "inherit" | "ignore";
     /** 测试用：代替 options.api 创建的模型连接（比如带脚本的 mock），检查宿主装了哪些工具、工具怎么被调用。 */
     streamFn?: StreamFn;
 }
@@ -98,7 +102,7 @@ export interface CreateHostSessionDeps {
  * 按配置连接 MCP server。没有配置文件时返回 undefined。
  * 显式指定（--mcp-config）的文件不存在或整个不能用时抛错；默认位置的文件不能用时只报告。
  */
-async function connectMcp(options: HostOptions, onDiagnostic: (message: string) => void): Promise<McpConnection | undefined> {
+async function connectMcp(options: HostOptions, onDiagnostic: (message: string) => void, stderr?: "inherit" | "ignore"): Promise<McpConnection | undefined> {
     if (!options.mcpConfig) return undefined;
     const { config, error, diagnostics } = await loadMcpConfig(options.mcpConfig.path);
     for (const message of diagnostics) onDiagnostic(message);
@@ -110,7 +114,7 @@ async function connectMcp(options: HostOptions, onDiagnostic: (message: string) 
         return undefined; // 默认位置没有配置：不用 MCP
     }
     if (Object.keys(config.mcpServers).length === 0) return undefined;
-    const connection = await connectMcpServers(config, { onDiagnostic });
+    const connection = await connectMcpServers(config, { onDiagnostic, ...(stderr ? { stderr } : {}) });
     for (const message of connection.diagnostics) onDiagnostic(message);
     return connection;
 }
@@ -118,7 +122,7 @@ async function connectMcp(options: HostOptions, onDiagnostic: (message: string) 
 export async function createHostSession(options: HostOptions, deps: CreateHostSessionDeps = {}): Promise<HostSession> {
     const onDiagnostic = deps.onDiagnostic ?? ((message: string) => process.stderr.write(`${message}\n`));
     // MCP 不进 SDK 的默认组装（参考 pi）：Host 连接 server，再把工具经 tools 参数交给 SDK
-    const mcp = await connectMcp(options, onDiagnostic);
+    const mcp = await connectMcp(options, onDiagnostic, deps.mcpStderr);
     let session: CodingAgentSession;
     try {
         ({ session } = await createSession({
@@ -131,9 +135,9 @@ export async function createHostSession(options: HostOptions, deps: CreateHostSe
             sessionPath: options.sessionPath,
             // 只在设置了时传，没设的字段由 SDK 用默认值
             ...(options.contextWindow !== undefined ? { compaction: { contextWindow: options.contextWindow } } : {}),
-            onListenerError: (error, event) => {
+            onListenerError: deps.onListenerError ?? ((error, event) => {
                 process.stderr.write(`[listener error on ${event.type}] ${String(error)}\n`);
-            },
+            }),
             // 权限确认默认不装（和 pi 一样）；装上后没有 UI 的模式会直接拦截危险命令
             ...(options.confirmDangerous ? { toolHooks: [createPermissionGate()] } : {}),
             // extension 工具（question）：在 session 里和上面的 tools 合并，调用时读运行模式绑定的 UI

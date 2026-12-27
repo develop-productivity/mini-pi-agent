@@ -12,6 +12,7 @@ import { createPermissionGate, createQuestionTool, createSession } from "../src/
 import { runTuiMode } from "../src/host/modes/tui.ts";
 import type { HostOptions } from "../src/host/types.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
+import { DiagnosticRouter } from "../src/host/diagnostics.ts";
 
 const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -253,6 +254,26 @@ try {
         await within(done, 2000, "输入关闭后退出");
         assert.ok(vt.text().includes("User cancelled the selection"), vt.text());
         assert.equal(vt.stopped, true);
+        await session.dispose();
+    }
+
+    {
+        // 宿主诊断：TUI 运行期间写进对话记录（不直接写终端，否则打乱画面）；退出后改回原来的去向
+        const api = createMockApi({ script: [{ text: "x" }] });
+        const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+        const { session } = await createSession({ model: "mock", streamFn: (request) => api.stream(request), tools: [echo], sessionPath, cwd: dir });
+        const diagnostics = new DiagnosticRouter();
+        const outside: string[] = [];
+        diagnostics.route((message) => outside.push(message)); // 代替 stderr
+        const vt = new VirtualTerminal(60, 20);
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt, diagnostics);
+        diagnostics.write("[mcp:amap] server exited unexpectedly (code 1)");
+        await waitFor(() => vt.text().includes("[mcp:amap] server exited unexpectedly"), "诊断出现在对话记录里", vt);
+        assert.deepEqual(outside, []);
+        vt.input("\x04");
+        await within(done, 2000, "退出");
+        diagnostics.write("after exit");
+        assert.deepEqual(outside, ["after exit"], "退出后改回原来的去向");
         await session.dispose();
     }
 

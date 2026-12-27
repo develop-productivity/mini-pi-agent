@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { Container, Editor, SelectList, Text, Transcript } from "../src/tui/components.ts";
 import { KeyParser, parseKeys, type Key } from "../src/tui/keys.ts";
 import { Renderer, type Component } from "../src/tui/renderer.ts";
-import { CURSOR_MARKER, style, truncateToWidth, visibleWidth, wrapText } from "../src/tui/text.ts";
+import { CURSOR_MARKER, sanitize, style, truncateToWidth, visibleWidth, wrapText } from "../src/tui/text.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 // ---- text：宽度、折行、截断 ----
@@ -22,6 +22,17 @@ assert.deepEqual(wrapText("a\n\nb", 10), ["a", "", "b"], "按 \\n 分段，空�
 assert.deepEqual(wrapText("", 10), [""]);
 assert.deepEqual(wrapText(style.red("abcd"), 2).map(visibleWidth), [2, 2]);
 assert.equal(truncateToWidth("中文ab", 3), "中");
+// emoji：默认 emoji 样式的、带 VS16 的都占 2 列；界面自己用的符号（✓ ✗ ❯ ─）仍是 1 列
+for (const emoji of ["✅", "🚀", "⚠️", "❤️"]) assert.equal(visibleWidth(emoji), 2, emoji);
+for (const symbol of ["✓", "✗", "❯", "─", "→"]) assert.equal(visibleWidth(symbol), 1, symbol);
+assert.deepEqual(wrapText("⚠️⚠️", 3), ["⚠️", "⚠️"], "带 VS16 的字符不会被拆开，按 2 列折行");
+// sanitize：去掉控制序列，\r\n → \n，单独的 \r 去掉，Tab 展开到 8 列
+assert.equal(sanitize("a\tb"), "a       b");
+assert.equal(sanitize("中\tb"), "中      b", "Tab 展开按显示宽度算");
+assert.equal(sanitize("x\r\ny"), "x\ny");
+assert.equal(sanitize("10%\r20%"), "10%20%");
+assert.equal(sanitize("\x1b[31mred\x1b[0m\x1b[2J\x1b]0;title\x07ok\x07"), "redok");
+assert.equal(sanitize("中文 ✅\n"), "中文 ✅\n", "普通文字不变");
 assert.equal(truncateToWidth("abc", 10), "abc");
 
 // ---- keys：输入字节 → 按键 ----
@@ -211,6 +222,10 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     // 折行缓存：宽度变了重新折
     transcript.append("abcdefgh\n");
     assert.deepEqual(transcript.render(4), ["> hi", "Hell", "o", "worl", "d", "", "abcd", "efgh"]);
+    // 外来文字里的控制序列、Tab 被清理（工具输出可能带颜色、清屏、进度条的 \r）
+    const dirty = new Transcript();
+    dirty.append("a\tb \x1b[2Jc\r\n");
+    assert.deepEqual(dirty.render(40), ["a       b c"]);
 }
 
 {

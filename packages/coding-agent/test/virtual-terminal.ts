@@ -82,7 +82,8 @@ export class VirtualTerminal implements Terminal {
                 }
                 throw new Error(`假终端不认识的序列：${JSON.stringify(rest.slice(0, 10))}`);
             }
-            const char = String.fromCodePoint(rest.codePointAt(0) ?? 0);
+            let char = String.fromCodePoint(rest.codePointAt(0) ?? 0);
+            if (rest[char.length] === "\ufe0f") char += "\ufe0f"; // 字符 + VS16：按 emoji 样式显示，占 2 格（和 charWidth 一致）
             i += char.length;
             if (char === "\r") {
                 this.cursorX = 0;

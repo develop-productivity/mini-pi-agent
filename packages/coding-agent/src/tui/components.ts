@@ -4,7 +4,7 @@
  */
 import type { Component } from "./renderer.ts";
 import type { Key } from "./keys.ts";
-import { CURSOR_MARKER, style, visibleWidth, wrapText } from "./text.ts";
+import { CURSOR_MARKER, sanitize, style, visibleWidth, wrapText } from "./text.ts";
 
 /** 竖直排列子组件。children 可以随时替换（比如输入框和对话框互换）。 */
 export class Container implements Component {
@@ -50,7 +50,8 @@ export class Transcript implements Component {
      * 追加文字。text 按 \n 分段：第一段接在开着的最后一行后面（流式输出），其余每段新开一行；
      * 以 \n 结尾表示这一行结束（不新开空行）。paint 只对新开的行生效。
      */
-    append(text: string, paint: (line: string) => string = (line) => line): void {
+    append(raw: string, paint: (line: string) => string = (line) => line): void {
+        const text = sanitize(raw); // 外来文字里的控制序列、Tab、\r 会打乱渲染
         if (text === "") return;
         const parts = text.split("\n");
         parts.forEach((part, index) => {
@@ -118,7 +119,8 @@ export class Editor implements Component {
                 this.insert([key.char]);
                 break;
             case "paste":
-                this.insert(chars(key.text.replace(/\r\n|\r|\n/g, " "))); // 单行输入框：粘贴的换行变成空格
+                // 单行输入框：粘贴的换行变成空格；Tab、控制序列同样会打乱渲染，先清理
+                this.insert(chars(sanitize(key.text.replace(/\r\n|\r|\n/g, " ")).replace(/\n/g, " ")));
                 break;
             case "enter": {
                 const text = this.text;

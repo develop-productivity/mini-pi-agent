@@ -4,6 +4,7 @@
  *
  *   node fake-mcp-server.mjs                 正常运行
  *   node fake-mcp-server.mjs --exit-on-start 启动后立刻退出（模拟 server 起不来）
+ *   node fake-mcp-server.mjs --stderr-noise  启动时往 stderr 写一行（检查 stderr: "ignore"）
  *   node fake-mcp-server.mjs --hang-on-initialize  不回应 initialize（模拟启动卡住，进程还活着）
  *   node fake-mcp-server.mjs --close-stdin-after-list  回完 tools/list 后关掉自己的 stdin，但进程不退出
  *   node fake-mcp-server.mjs --ping-during-call  收到 tools/call 时先给客户端发一个 ping 请求（id 和这次调用相同），收到回应后再回结果
@@ -40,6 +41,7 @@ import { closeSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 if (process.argv.includes("--exit-on-start")) process.exit(3);
+if (process.argv.includes("--stderr-noise")) process.stderr.write("fake server noise on stderr\n");
 const pidFileIndex = process.argv.indexOf("--pid-file");
 if (pidFileIndex !== -1) writeFileSync(process.argv[pidFileIndex + 1], String(process.pid));
 /** --ping-during-call / --unknown-request-during-call：发给客户端的请求，等它的回应再回结果。 */

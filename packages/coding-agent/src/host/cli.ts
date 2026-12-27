@@ -19,6 +19,7 @@ import { runInteractiveMode } from "./modes/interactive.ts";
 import { runPrintMode } from "./modes/print.ts";
 import { runRpcMode } from "./modes/rpc/rpc-mode.ts";
 import { runTuiMode } from "./modes/tui.ts";
+import { DiagnosticRouter } from "./diagnostics.ts";
 
 try {
     process.loadEnvFile();
@@ -37,7 +38,18 @@ async function main(): Promise<number> {
     }
 
     const options = resolveHostOptions(args);
-    const host = await createHostSession(options);
+    // tui 模式：诊断改道写进对话记录（TUI 启动后），MCP server 的 stderr 丢掉——往终端直接写字会打乱画面
+    const diagnostics = new DiagnosticRouter();
+    const host = await createHostSession(
+        options,
+        mode === "tui"
+            ? {
+                  onDiagnostic: diagnostics.write,
+                  onListenerError: (error, event) => diagnostics.write(`[listener error on ${event.type}] ${String(error)}`),
+                  mcpStderr: "ignore",
+              }
+            : {},
+    );
     const { session } = host;
     try {
         switch (mode) {
@@ -50,7 +62,7 @@ async function main(): Promise<number> {
                 await runRpcMode(session);
                 return 0;
             case "tui":
-                await runTuiMode(session, options);
+                await runTuiMode(session, options, undefined, diagnostics);
                 return 0;
         }
     } finally {

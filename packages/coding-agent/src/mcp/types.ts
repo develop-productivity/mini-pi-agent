@@ -48,6 +48,11 @@ export interface McpConfig {
 export interface McpClientOptions {
     /** 需要报告的情况（server 退出、收到看不懂的消息）；不传就不报告。不能直接打印：rpc 模式下 stdout 只能有协议数据。 */
     onDiagnostic?: (message: string) => void;
+    /**
+     * server 进程的 stderr 去哪：默认 "inherit"（直接显示在终端里）；
+     * tui 模式用 "ignore"：server 往终端写字会打乱差分渲染的画面。
+     */
+    stderr?: "inherit" | "ignore";
 }
 
 export interface DiscoverResult {

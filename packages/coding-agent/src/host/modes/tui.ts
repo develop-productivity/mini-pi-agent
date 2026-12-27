@@ -22,6 +22,7 @@ import { KeyParser, type Key } from "../../tui/keys.ts";
 import { Renderer } from "../../tui/renderer.ts";
 import { ProcessTerminal, type Terminal } from "../../tui/terminal.ts";
 import { style } from "../../tui/text.ts";
+import type { DiagnosticRouter } from "../diagnostics.ts";
 
 /** 单独的 ESC 等多久没有后续字节才算 Esc 键（方向键等序列的后续字节通常立刻就到）。 */
 const ESCAPE_TIMEOUT_MS = 30;
@@ -37,7 +38,15 @@ function paintFor(text: string): (line: string) => string {
     return (line) => line;
 }
 
-export function runTuiMode(session: CodingAgentSession, options: HostOptions, terminal: Terminal = new ProcessTerminal()): Promise<void> {
+/**
+ * diagnostics：宿主诊断的去向。传了就在 TUI 运行期间改道写进对话记录，退出时改回去。
+ */
+export function runTuiMode(
+    session: CodingAgentSession,
+    options: HostOptions,
+    terminal: Terminal = new ProcessTerminal(),
+    diagnostics?: DiagnosticRouter,
+): Promise<void> {
     const header = new Text(`mini-pi · provider=${options.api.provider} · model=${options.model}\nsession: ${options.sessionPath}`, style.dim);
     const transcript = new Transcript();
     const editor = new Editor();
@@ -87,6 +96,7 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         },
     };
     session.subscribe(createRenderer(ui));
+    const restoreDiagnostics = diagnostics?.route((message) => ui.writeLine(message));
     session.subscribe((event) => {
         if (event.type === "compaction_start") compacting = true;
         if (event.type === "compaction_end") compacting = false;
@@ -273,6 +283,7 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         renderer.render(); // 把最后的状态画出来再停
         renderer.stop();
         terminal.stop();
+        restoreDiagnostics?.(); // 之后（比如 dispose 时 MCP 的诊断）照常写 stderr
         resolveDone();
     }
 
@@ -286,6 +297,7 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         });
     } catch (error) {
         session.bindExtensions({ ui: undefined });
+        restoreDiagnostics?.();
         return Promise.reject(error);
     }
     updateStatus();
