@@ -4,7 +4,7 @@
  */
 import type { Component } from "./renderer.ts";
 import type { Key } from "./keys.ts";
-import { CURSOR_MARKER, style, wrapText } from "./text.ts";
+import { CURSOR_MARKER, style, visibleWidth, wrapText } from "./text.ts";
 
 /** 竖直排列子组件。children 可以随时替换（比如输入框和对话框互换）。 */
 export class Container implements Component {
@@ -177,20 +177,39 @@ export class Editor implements Component {
         const before = this.value.slice(0, this.cursor).join("");
         const after = this.value.slice(this.cursor).join("");
         // 光标标记宽度为 0，跟着折行一起走；渲染器再把它换成硬件光标
-        return wrapText(`${style.cyan(this.prompt)}${before}${CURSOR_MARKER}${after}`, width);
+        const lines = wrapText(`${style.cyan(this.prompt)}${before}${CURSOR_MARKER}${after}`, width);
+        // 光标在末尾、而最后一行正好写满：标记会留在这一行行尾（第 width 列，超出屏幕），
+        // 终端会把光标夹到最后一个字上。这种情况把光标放到下一行开头，像真正的"下一个字的位置"
+        const last = lines.at(-1)!;
+        if (last.endsWith(CURSOR_MARKER) && visibleWidth(last) >= width) {
+            lines[lines.length - 1] = last.slice(0, -CURSOR_MARKER.length);
+            lines.push(CURSOR_MARKER);
+        }
+        return lines;
     }
 }
 
-/** 选择列表：↑↓ 移动，Enter 确认，Esc 取消。用于 extension 的 confirm / select 对话框。 */
+/**
+ * 选择列表：↑↓ 移动，Enter 确认，Esc 取消。用于 extension 的 confirm / select 对话框。
+ *
+ * 对话框会在用户打字时突然出现（比如运行中正在输入插话，模型发起了危险命令）：
+ * 刚打开的 armDelayMs 毫秒内不认 Enter，避免本来要发送插话的回车直接选中了默认项（权限确认的第一项就是允许）。
+ */
 export class SelectList implements Component {
-    private index = 0;
+    private index: number;
+    private readonly openedAt = Date.now();
+    private readonly armDelayMs: number;
     /** 确认时传选中的项，取消时传 undefined。只调用一次。 */
     onDone: (choice: string | undefined) => void = () => {};
 
     constructor(
         private readonly title: string,
         private readonly choices: readonly string[],
-    ) {}
+        options: { initialIndex?: number; armDelayMs?: number } = {},
+    ) {
+        this.index = Math.min(Math.max(0, options.initialIndex ?? 0), choices.length - 1);
+        this.armDelayMs = options.armDelayMs ?? 0;
+    }
 
     handleInput(key: Key): void {
         switch (key.name) {
@@ -202,6 +221,7 @@ export class SelectList implements Component {
                 this.index = (this.index + 1) % this.choices.length;
                 break;
             case "enter":
+                if (Date.now() - this.openedAt < this.armDelayMs) break; // 刚打开：这个回车多半是打字时顺手按的
                 this.onDone(this.choices[this.index]);
                 break;
             case "escape":

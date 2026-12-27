@@ -9,7 +9,7 @@
  * - Esc：运行中中止
  * - Ctrl+C：运行中中止；空闲时输入框有内容就清空，没有就退出
  * - Ctrl+D：输入框为空且空闲时退出
- * - 对话框打开时：↑↓ 选择，Enter 确认，Esc / Ctrl+C 取消
+ * - 对话框打开时：↑↓ 选择，Enter 确认，Esc / Ctrl+C 取消（刚打开的一小会儿不认 Enter，见 SelectList）
  *
  * 返回的 Promise 在用户退出、且当前运行结束后 resolve；dispose 和退出进程由 cli.ts 负责。
  */
@@ -18,10 +18,15 @@ import type { DialogOptions, ExtensionUI } from "../../extensions/types.ts";
 import { createRenderer } from "../renderer.ts";
 import type { AgentUI, HostOptions } from "../types.ts";
 import { Container, Divider, Editor, SelectList, Text, Transcript } from "../../tui/components.ts";
-import { parseKeys } from "../../tui/keys.ts";
+import { KeyParser, type Key } from "../../tui/keys.ts";
 import { Renderer } from "../../tui/renderer.ts";
 import { ProcessTerminal, type Terminal } from "../../tui/terminal.ts";
 import { style } from "../../tui/text.ts";
+
+/** 单独的 ESC 等多久没有后续字节才算 Esc 键（方向键等序列的后续字节通常立刻就到）。 */
+const ESCAPE_TIMEOUT_MS = 30;
+/** 对话框刚打开的这段时间不认 Enter（防止打字时的回车直接选中默认项）。 */
+const DIALOG_ARM_DELAY_MS = 300;
 
 /** 按 renderer 输出的前缀给对话记录的行上色（renderer 只输出文字，不知道颜色）。 */
 function paintFor(text: string): (line: string) => string {
@@ -46,12 +51,16 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
     let compacting = false;
     let statusText = "";
     let exiting = false;
+    /** 本轮已经中止过：再按 Esc 不重复中止、不重复提示。新的一轮开始时清掉。 */
+    let abortedThisRun = false;
     /** 当前打开的对话框的收尾函数（取消时调用）；同一时间只开一个，后来的排队。 */
     let closeDialog: ((choice: string | undefined) => void) | undefined;
     let dialogQueue: Promise<unknown> = Promise.resolve();
 
     function updateStatus(): void {
-        const state = compacting
+        const state = exiting
+            ? "退出中：等当前运行结束"
+            : compacting
             ? "压缩中 · Ctrl+C 中止"
             : running
               ? `${statusText || "运行中"} · 回车插话 · Esc 中止`
@@ -67,6 +76,8 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
             renderer.requestRender();
         },
         writeLine: (text) => {
+            // renderer 用 writeLine("") 结束流式输出的那一行；这一行已经结束了（比如中止时已经换过行）就不再多出一个空行
+            if (text === "" && !transcript.isOpen) return;
             transcript.append(`${text}\n`, paintFor(text));
             renderer.requestRender();
         },
@@ -81,15 +92,18 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         if (event.type === "compaction_end") compacting = false;
     });
 
-    /** 打开一个选择对话框：输入框换成选择列表，选完（或取消、abort、超时）后换回来。 */
-    function openDialog(title: string, choices: readonly string[], options: DialogOptions): Promise<string | undefined> {
+    /**
+     * 打开一个选择对话框：输入框换成选择列表，选完（或取消、abort、超时）后换回来。
+     * 输入框里打了一半的内容不受影响，对话框关掉后还在。
+     */
+    function openDialog(title: string, choices: readonly string[], options: DialogOptions, initialIndex = 0): Promise<string | undefined> {
         const run = () =>
             new Promise<string | undefined>((resolve) => {
                 if (options.signal.aborted || exiting) {
                     resolve(undefined);
                     return;
                 }
-                const list = new SelectList(title, choices);
+                const list = new SelectList(title, choices, { initialIndex, armDelayMs: DIALOG_ARM_DELAY_MS });
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 const finish = (choice: string | undefined) => {
                     if (closeDialog !== finish) return; // 已经收尾过
@@ -115,12 +129,14 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
     }
 
     const extensionUI: ExtensionUI = {
-        confirm: async (title, message, dialogOptions) => (await openDialog(`${title}: ${message}`, ["Yes", "No"], dialogOptions)) === "Yes",
+        // 默认选中 No：误按回车不会同意（confirm 用来确认有风险的操作）
+        confirm: async (title, message, dialogOptions) => (await openDialog(`${title}: ${message}`, ["Yes", "No"], dialogOptions, 1)) === "Yes",
         select: (title, choices, dialogOptions) => openDialog(title, choices, dialogOptions),
     };
     session.bindExtensions({ ui: extensionUI });
 
     async function run(text: string): Promise<void> {
+        abortedThisRun = false;
         transcript.append(`> ${text}\n`, style.cyan);
         try {
             await session.prompt(text);
@@ -148,10 +164,13 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
 
     /** 中止当前运行：先取回排队的 steer / follow-up 放回输入框（和 interactive 一样），再 abort。 */
     function abort(): void {
+        if (abortedThisRun) return;
+        abortedThisRun = true;
         const { steering, followUp } = session.clearQueue();
         const restored = [editor.text, ...steering, ...followUp].filter(Boolean).join(" ");
         editor.setText(restored);
         session.abort();
+        if (transcript.isOpen) transcript.append("\n"); // 回复正流式输出到一半：先换行，提示不接在半截回复后面
         ui.writeLine("(已中止)");
     }
 
@@ -184,8 +203,24 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         updateStatus();
     };
 
-    function onKey(input: string): void {
-        for (const key of parseKeys(input)) {
+    const parser = new KeyParser();
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+    /** 收到输入字节：解析成按键；有没收完的序列（比如单独的 ESC）就等一会儿，还没等到后续字节才按已收到的解析。 */
+    function onInput(data: string): void {
+        if (flushTimer !== undefined) clearTimeout(flushTimer);
+        flushTimer = undefined;
+        handleKeys(parser.feed(data));
+        if (parser.hasPending) {
+            flushTimer = setTimeout(() => {
+                flushTimer = undefined;
+                handleKeys(parser.flush());
+            }, ESCAPE_TIMEOUT_MS);
+        }
+    }
+
+    function handleKeys(keys: Key[]): void {
+        for (const key of keys) {
             if (exiting) return;
             // 对话框打开时，按键都交给它（包括 Esc、Ctrl+C：取消对话框，不中止整个运行）
             if (inputSlot.children[0] !== editor) {
@@ -218,12 +253,22 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
         resolveDone = resolve;
     });
 
-    /** 退出：不再接受输入；没人能回答对话框了，解绑 UI 并取消打开的对话框；等当前运行结束，恢复终端。 */
-    async function exit(): Promise<void> {
+    /**
+     * 退出：不再接受输入；没人能回答对话框了，解绑 UI 并取消打开的对话框；等运行结束，恢复终端。
+     * abortRunning：用户主动退出（/exit）时先中止当前运行，否则长时间运行的工具会让退出一直等，而这时按键已经不处理了。
+     * stdin 关闭时不中止（和 interactive、rpc 一致）：这一轮照常跑完，之后的对话框按"没有 UI"处理。
+     */
+    async function exit(abortRunning = true): Promise<void> {
         if (exiting) return;
         exiting = true;
         session.bindExtensions({ ui: undefined });
         closeDialog?.(undefined);
+        if (flushTimer !== undefined) clearTimeout(flushTimer);
+        if (abortRunning) {
+            if (compacting) session.abort();
+            else if (running) abort();
+        }
+        updateStatus();
         if (running) await running;
         renderer.render(); // 把最后的状态画出来再停
         renderer.stop();
@@ -233,9 +278,11 @@ export function runTuiMode(session: CodingAgentSession, options: HostOptions, te
 
     try {
         terminal.start({
-            onInput: onKey,
+            onInput,
             onResize: () => renderer.requestRender(),
-            onEnd: () => void exit(),
+            onEnd: () => void exit(false),
+            // 进程意外结束（异常、信号）：光标移到内容下面再恢复终端
+            onExit: () => renderer.stop(),
         });
     } catch (error) {
         session.bindExtensions({ ui: undefined });

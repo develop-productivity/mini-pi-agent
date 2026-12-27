@@ -115,12 +115,16 @@ try {
         assert.ok(vt.text().includes("❯ Postgres"));
         assert.ok(vt.text().includes("↑↓ 选择"));
         assert.ok(!vt.screen().some((line) => line.startsWith("›")), "对话框打开时不显示输入框");
+        vt.input("\r"); // 刚打开的对话框不认 Enter（防止打字时的回车直接选中默认项）
         vt.input("\x1b[B");
         await waitFor(() => vt.text().includes("❯ SQLite"), "↓ 移动选择", vt);
+        assert.ok(vt.text().includes("Which database?"), "刚才的 Enter 没有关掉对话框");
+        await tick(350); // 过了防误触的时间
         vt.input("\r");
         await waitFor(() => vt.text().includes("✓ User selected: SQLite"), "选择结果交回模型", vt);
         await waitFor(() => vt.screen().some((line) => line.startsWith("›")), "换回输入框", vt);
         assert.ok(!vt.screen().some((line) => line.includes("❯")), "选择列表已关闭");
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束（运行中 Ctrl+C 是中止）", vt);
         vt.input("\x03"); // Ctrl+C：空闲且输入框为空 → 退出
         await within(done, 2000, "Ctrl+C 退出");
         await session.dispose();
@@ -142,11 +146,12 @@ try {
         );
         vt.input("go\r");
         await waitFor(() => vt.text().includes("Allow once"), "权限确认对话框", vt);
-        vt.input("\x1b"); // Esc：取消
+        vt.input("\x1b"); // Esc：取消（单独的 ESC 等一小会儿才判定为 Esc 键）
         await waitFor(() => vt.text().includes("✗"), "被拦截", vt);
         assert.ok(vt.text().includes("Blocked"), vt.text());
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束（运行中 Ctrl+D 不退出）", vt);
         vt.input("\x04");
-        await within(done, 2000, "退出");
+        await within(done, 2000, "退出#1");
         await session.dispose();
     }
 
@@ -160,13 +165,79 @@ try {
         await waitFor(() => vt.text().includes("(已排队"), "steer", vt);
         vt.input("\x1b");
         await waitFor(() => vt.text().includes("(已中止)"), "中止", vt);
+        vt.input("\x1b"); // 再按一次 Esc：不重复中止、不重复提示
         await waitFor(() => vt.text().includes("回车发送"), "回到空闲", vt);
+        assert.equal(vt.text().split("(已中止)").length - 1, 1, "只提示一次");
         assert.ok(vt.screen().some((line) => line === "› later"), `排队的输入放回输入框：\n${vt.text()}`);
         vt.input("\x03"); // 输入框有内容：Ctrl+C 只清空
         await waitFor(() => vt.screen().some((line) => line === "›"), "Ctrl+C 清空输入框", vt);
         assert.equal(vt.stopped, false);
         vt.input("/exit\r");
         await within(done, 2000, "/exit 退出");
+        await session.dispose();
+    }
+
+    {
+        // confirm 对话框默认选中 No：误按回车不会同意
+        const { session, vt, done } = await start([{ text: "", toolCalls: [{ name: "echo", arguments: { text: "x" } }] }, { text: "ok" }], {
+            toolHooks: [
+                {
+                    beforeToolCall: async (_call, ctx) => {
+                        const ok = await ctx.ui!.confirm("Run?", "echo x", { signal: ctx.signal });
+                        return ok ? undefined : { block: true, reason: "not confirmed" };
+                    },
+                },
+            ],
+        });
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("Run?: echo x"), "confirm 对话框", vt);
+        assert.ok(vt.text().includes("❯ No"), vt.text());
+        await tick(350);
+        vt.input("\r");
+        await waitFor(() => vt.text().includes("not confirmed"), "默认 No → 拦截", vt);
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束", vt);
+        vt.input("\x04");
+        await within(done, 2000, "退出#2");
+        await session.dispose();
+    }
+
+    {
+        // 运行中输入 /exit：先中止再退出，不会一直等长时间运行的工具
+        const { session, vt, done } = await start([{ text: "", toolCalls: [{ name: "hang", arguments: {} }] }, { text: "never" }]);
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("→ hang"), "工具开始执行", vt);
+        vt.input("/exit\r");
+        await within(done, 2000, "运行中 /exit 退出");
+        assert.ok(vt.text().includes("(已中止)"), vt.text());
+        assert.equal(vt.stopped, true);
+        await session.dispose();
+    }
+
+    {
+        // 流式回复中途中止：提示另起一行，不接在半截回复后面
+        const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+        const { session } = await createSession({
+            model: "mock",
+            // 吐出一段文字后一直不结束，直到被中止（中止后不给 done：loop 会把这条消息记成 aborted）
+            streamFn: async function* (request) {
+                yield { type: "start", message: { role: "assistant", content: "" } };
+                yield { type: "text_delta", delta: "partial" };
+                await new Promise<void>((resolve) => request.signal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            tools: [echo],
+            sessionPath,
+            cwd: dir,
+        });
+        const vt = new VirtualTerminal(60, 20);
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt);
+        vt.input("hi\r");
+        await waitFor(() => vt.screen().some((line) => line.startsWith("partial")), "流式输出", vt);
+        vt.input("\x1b");
+        await waitFor(() => vt.text().includes("(已中止)"), "中止", vt);
+        assert.ok(vt.screen().some((line) => line === "(已中止)"), `提示单独一行：\n${vt.text()}`);
+        await waitFor(() => vt.text().includes("回车发送"), "回到空闲", vt);
+        vt.input("\x04");
+        await within(done, 2000, "退出#3");
         await session.dispose();
     }
 
@@ -196,7 +267,7 @@ try {
         await waitFor(() => vt.text().includes("yz012345678"), "折行后的回复", vt);
         assert.ok(vt.screen().every((line) => line.length <= 12));
         vt.input("\x04");
-        await within(done, 2000, "退出");
+        await within(done, 2000, "退出#4");
         await session.dispose();
     }
 } finally {

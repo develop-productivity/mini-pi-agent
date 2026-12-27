@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { Container, Editor, SelectList, Text, Transcript } from "../src/tui/components.ts";
-import { parseKeys, type Key } from "../src/tui/keys.ts";
+import { KeyParser, parseKeys, type Key } from "../src/tui/keys.ts";
 import { Renderer, type Component } from "../src/tui/renderer.ts";
 import { CURSOR_MARKER, style, truncateToWidth, visibleWidth, wrapText } from "../src/tui/text.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -36,6 +36,32 @@ assert.deepEqual(names("\x03\x04\x01\x05\x0b\x15\x17"), ["ctrl-c", "ctrl-d", "ct
 assert.deepEqual(names("\x1b[15~x"), ["x"], "不认识的序列（F5）忽略，不当成字符");
 assert.deepEqual(names("\x1b[200~a\nb\x1b[201~c"), ["paste:a\nb", "c"], "括号粘贴整段作为输入");
 assert.deepEqual(names("\x00\x02"), [], "其余控制字符忽略");
+assert.deepEqual(names("\x1bbx"), ["x"], "Alt+字母（ESC b）忽略，不能当成 Esc 键");
+assert.deepEqual(names("\x1b\x03"), ["escape", "ctrl-c"], "ESC 后面紧跟控制字符：两个键");
+assert.deepEqual(names("\x1b\x1b"), ["escape", "escape"]);
+
+{
+    // KeyParser：分块到达的输入。没收完的序列留到下一块
+    const parser = new KeyParser();
+    const feed = (data: string) => parser.feed(data).map((key) => (key.name === "char" ? key.char : key.name === "paste" ? `paste:${key.text}` : key.name));
+    // 大段粘贴被拆成两块：中间的换行不能变成回车
+    assert.deepEqual(feed("\x1b[200~line1\nli"), []);
+    assert.equal(parser.hasPending, true);
+    assert.deepEqual(feed("ne2\nline3\x1b[201~x"), ["paste:line1\nline2\nline3", "x"]);
+    assert.equal(parser.hasPending, false);
+    // 方向键被拆开：ESC 单独到达时先不当成 Esc 键
+    assert.deepEqual(feed("a\x1b"), ["a"]);
+    assert.deepEqual(feed("[A"), ["up"]);
+    assert.deepEqual(feed("\x1b["), []);
+    assert.deepEqual(feed("1~"), ["home"]);
+    // 粘贴开始标记本身被拆开
+    assert.deepEqual(feed("\x1b[20"), []);
+    assert.deepEqual(feed("0~hi\x1b[201~"), ["paste:hi"]);
+    // 单独的 ESC：等不到后续字节，flush 时才当成 Esc 键
+    assert.deepEqual(feed("\x1b"), []);
+    assert.deepEqual(parser.flush().map((key) => key.name), ["escape"]);
+    assert.equal(parser.hasPending, false);
+}
 
 // ---- 渲染器 ----
 
@@ -120,7 +146,7 @@ class Lines implements Component {
     assert.equal(vt.cursorX, 0);
 }
 
-for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
+for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7, 0], [16, 6, 3, 3]] as const) {
     // 随机改动 300 次，每次渲染后屏幕（含 scrollback）都必须和内容一致（包括只有 2 行高的终端）
     let seed: number = initialSeed;
     const random = (n: number) => {
@@ -129,6 +155,8 @@ for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
     };
     const word = () => ["alpha", "中文", "b", "longer line here", "x😀y"][random(5)]!;
     const vt = new VirtualTerminal(columns, rows);
+    // 启动前 shell 里已经有内容：渲染器从屏幕中间开始画
+    for (let i = 0; i < shellLines; i++) vt.write(`$ shell ${i}\r\n`);
     const content = new Lines(["start"]);
     const renderer = new Renderer(vt, content);
     renderer.render();
@@ -143,7 +171,9 @@ for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
         if (random(10) === 0) content.lines = content.lines.map((line) => line); // 偶尔不改
         renderer.render();
         const expected = content.lines.map((line) => truncateToWidth(line, columns).trimEnd()); // 假终端读屏幕时去掉行尾空格
-        assert.deepEqual(vt.allLines(), expected, `${columns}x${rows} 第 ${step} 步：${JSON.stringify(content.lines)}`);
+        // shell 原有的内容在前面；整体重画（清屏、清 scrollback）之后就没有了
+        const actual = vt.allLines().slice(renderer.fullRedraws > 1 ? 0 : shellLines);
+        assert.deepEqual(actual, expected, `${columns}x${rows} 第 ${step} 步：${JSON.stringify(content.lines)}`);
     }
     if (rows > 2) assert.ok(renderer.fullRedraws < 150, `大部分改动应该是差分渲染，实际整体重画 ${renderer.fullRedraws} 次`);
 }
@@ -212,10 +242,16 @@ for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
     assert.equal(submitted, "line1 line2");
     assert.equal(editor.text, "");
     // 超宽时折行，光标标记仍在
-    editor.setText("abcdefghij");
+    editor.setText("abcdefg");
     const wrapped = editor.render(6);
     assert.equal(wrapped.length, 2);
     assert.ok(wrapped[1]!.includes(CURSOR_MARKER));
+    // 正好写满一行、光标在末尾：光标放到下一行开头（不能停在第 width 列，终端会把它夹到最后一个字上）
+    editor.setText("abcd"); // "> " + "abcd" = 6 列
+    const full = editor.render(6);
+    assert.equal(full.length, 2);
+    assert.equal(full[1], CURSOR_MARKER);
+    assert.ok(!full[0]!.includes(CURSOR_MARKER));
 }
 
 {
@@ -236,6 +272,18 @@ for (const [columns, rows, initialSeed] of [[16, 6, 42], [8, 2, 7]] as const) {
     assert.equal(choose("\x03").result, undefined);
     const { lines } = choose("\x1b[B");
     assert.ok(lines.some((line) => line.includes("❯ B")));
+
+    // 默认选中项、刚打开时不认 Enter
+    const list = new SelectList("Sure?", ["Yes", "No"], { initialIndex: 1, armDelayMs: 10_000 });
+    let result: string | undefined = "not called";
+    list.onDone = (choice) => {
+        result = choice;
+    };
+    assert.ok(list.render(30).some((line) => line.includes("❯ No")), "默认选中 No");
+    list.handleInput({ name: "enter" });
+    assert.equal(result, "not called", "刚打开时的 Enter 被忽略");
+    list.handleInput({ name: "escape" });
+    assert.equal(result, undefined, "Esc 不受影响");
 }
 
 {

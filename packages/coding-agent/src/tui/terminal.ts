@@ -10,6 +10,11 @@ export interface TerminalHandlers {
     onResize(): void;
     /** 输入结束（stdin 关闭）。 */
     onEnd(): void;
+    /**
+     * 进程即将结束（正常退出、未捕获的异常、SIGTERM / SIGHUP）：在终端被恢复之前调用，
+     * 让渲染器把光标移到内容下面（否则 shell 提示符会盖住状态栏）。只能做同步的事。
+     */
+    onExit?(): void;
 }
 
 export interface Terminal {
@@ -32,7 +37,18 @@ export class ProcessTerminal implements Terminal {
     private readonly onResize = () => this.handlers?.onResize();
     private readonly onEnd = () => this.handlers?.onEnd();
     /** 进程退出时（包括未捕获的异常）也要恢复终端，否则用户的 shell 会停在 raw mode、光标看不见。 */
-    private readonly onExit = () => this.stop();
+    private readonly onExit = () => {
+        this.handlers?.onExit?.();
+        this.stop();
+    };
+    /**
+     * SIGTERM（kill）、SIGHUP（终端被关掉）：Node 默认直接结束进程，不触发 exit 事件，终端就恢复不了。
+     * 先恢复终端，再去掉自己的监听、把信号重新发给自己，按默认方式结束（退出码和被信号结束一致）。
+     */
+    private readonly onSignal = (signal: NodeJS.Signals) => {
+        this.onExit();
+        process.kill(process.pid, signal);
+    };
 
     get columns(): number {
         return stdout.columns || 80;
@@ -57,6 +73,8 @@ export class ProcessTerminal implements Terminal {
         stdin.on("end", this.onEnd);
         stdout.on("resize", this.onResize);
         process.on("exit", this.onExit);
+        process.on("SIGTERM", this.onSignal);
+        process.on("SIGHUP", this.onSignal);
         stdin.resume();
         this.write(ENABLE_PASTE);
     }
@@ -69,6 +87,8 @@ export class ProcessTerminal implements Terminal {
         stdin.off("end", this.onEnd);
         stdout.off("resize", this.onResize);
         process.off("exit", this.onExit);
+        process.off("SIGTERM", this.onSignal);
+        process.off("SIGHUP", this.onSignal);
         if (stdin.isTTY) stdin.setRawMode(false);
         stdin.pause();
     }
