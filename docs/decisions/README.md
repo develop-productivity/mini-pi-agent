@@ -34,3 +34,4 @@
 | 12-13 | [rpc 的 extension 对话框和 pi 对齐](2026-12-13-rpc-extension-ui.md) | 生效 |
 | 12-14 | [路线：extension 注册工具（question 工具）和 TUI 宿主](2026-12-14-roadmap-question-tool-and-tui.md) | 部分被替代（见 12-26） |
 | 12-26 | [extension 工具在 coding-agent 定义，不改 agent 层的 Tool 接口](2026-12-26-extension-tools-in-coding-agent.md) | 生效 |
+| 12-27 | [createCodingAgentSession 不再接受 toolRegistry](2026-12-27-coding-agent-no-tool-registry.md) | 生效 |

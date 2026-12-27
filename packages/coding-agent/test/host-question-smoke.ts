@@ -1,0 +1,110 @@
+/**
+ * 宿主装上 question 工具（docs/designs/2026-12-20-question-tool.md「宿主接入」和「测试」）：
+ * 经过 resolveHostOptions + createHostSession，检查发给模型的工具列表；rpc 模式下模型调用 question 时输出 extension_ui_request。
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { createMockApi, type MockOptions } from "@mini-pi/ai";
+import type { StreamFn } from "@mini-pi/agent";
+import type { HostArgs } from "../src/host/args.ts";
+import { createHostSession, resolveHostOptions } from "../src/host/bootstrap.ts";
+import { runRpcMode } from "../src/host/modes/rpc/rpc-mode.ts";
+
+type Line = { type: string; id?: string; [key: string]: unknown };
+
+const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor<T>(get: () => T | undefined, what: string): Promise<T> {
+    for (let i = 0; i < 200; i++) {
+        const value = get();
+        if (value !== undefined) return value;
+        await tick(10);
+    }
+    assert.fail(`等待超时：${what}`);
+}
+
+const dir = mkdtempSync(join(tmpdir(), "mini-pi-host-question-"));
+try {
+    /** 带脚本的 mock：记下每次请求带的工具名。home 指向临时目录，不读用户的 ~/.mini-pi/mcp.json。 */
+    function mockStream(script: NonNullable<MockOptions["script"]>): { streamFn: StreamFn; toolNames: string[][] } {
+        const api = createMockApi({ script });
+        const toolNames: string[][] = [];
+        return {
+            toolNames,
+            streamFn: (request) => {
+                toolNames.push((request.tools ?? []).map((tool) => tool.name));
+                return api.stream(request);
+            },
+        };
+    }
+    const hostOptions = (args: HostArgs) => resolveHostOptions(args, { PROVIDER: "mock" }, dir, dir);
+
+    // 工具列表：interactive（默认）和 rpc 发给模型的工具里有 question，print 没有；内置工具都还在
+    const cases: [HostArgs, boolean][] = [
+        [{}, true],
+        [{ mode: "rpc" }, true],
+        [{ mode: "print", messages: ["hi"] }, false],
+    ];
+    for (const [args, expected] of cases) {
+        const { streamFn, toolNames } = mockStream([{ text: "done" }]);
+        const host = await createHostSession(hostOptions(args), { streamFn });
+        try {
+            await host.session.prompt("hello");
+        } finally {
+            await host.dispose();
+        }
+        const names = toolNames[0] ?? [];
+        assert.equal(names.includes("question"), expected, `${JSON.stringify(args)}: ${names.join(",")}`);
+        assert.ok(names.includes("bash") && names.includes("read_file"), `内置工具应该都在：${names.join(",")}`);
+    }
+
+    // rpc：模型调用 question → 输出 extension_ui_request（select，不带 timeout）→ 回答后模型收到选中的结果
+    {
+        const { streamFn } = mockStream([
+            { text: "", toolCalls: [{ name: "question", arguments: { question: "Which database?", options: ["Postgres", "SQLite"] } }] },
+            { text: "done" },
+        ]);
+        const host = await createHostSession(hostOptions({ mode: "rpc" }), { streamFn });
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const lines: Line[] = [];
+        let buffer = "";
+        output.on("data", (chunk) => {
+            buffer += String(chunk);
+            let index: number;
+            while ((index = buffer.indexOf("\n")) >= 0) {
+                lines.push(JSON.parse(buffer.slice(0, index)) as Line);
+                buffer = buffer.slice(index + 1);
+            }
+        });
+        try {
+            const done = runRpcMode(host.session, { input, output });
+            input.write(`${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n`);
+            const request = await waitFor(() => lines.find((l) => l.type === "extension_ui_request"), "extension_ui_request");
+            assert.deepEqual({ ...request, id: "x" }, {
+                type: "extension_ui_request",
+                id: "x",
+                method: "select",
+                title: "Which database?",
+                choices: ["Postgres", "SQLite"],
+            });
+            input.write(`${JSON.stringify({ type: "extension_ui_response", id: request.id, value: "SQLite" })}\n`);
+            const end = await waitFor(() => lines.find((l) => l.type === "tool_execution_end"), "tool_execution_end");
+            assert.equal(end.toolName, "question");
+            assert.equal(end.result, "User selected: SQLite");
+            assert.equal(end.isError, false);
+            await waitFor(() => lines.find((l) => l.type === "agent_end"), "agent_end");
+            input.end();
+            await done;
+        } finally {
+            await host.dispose();
+        }
+    }
+} finally {
+    rmSync(dir, { recursive: true, force: true });
+}
+
+console.log("host question smoke ok");

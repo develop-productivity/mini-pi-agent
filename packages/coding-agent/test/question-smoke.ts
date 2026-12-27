@@ -72,7 +72,10 @@ const tool = createQuestionTool();
 type ToolEnd = { result: string; isError: boolean };
 
 /** 模型调用一次 question（参数 toolArgs），返回 tool_execution_end 的结果。 */
-async function runOnce(toolArgs: Record<string, unknown>, ui?: ExtensionUI): Promise<ToolEnd> {
+type Session = Awaited<ReturnType<typeof createSession>>["session"];
+
+/** ui 可以是函数：拿到 session 再造 UI（比如在对话框里 abort 这一轮）。 */
+async function runOnce(toolArgs: Record<string, unknown>, ui?: ExtensionUI | ((session: Session) => ExtensionUI)): Promise<ToolEnd> {
     const dir = mkdtempSync(join(tmpdir(), "mini-pi-question-"));
     try {
         const api = createMockApi({
@@ -86,7 +89,7 @@ async function runOnce(toolArgs: Record<string, unknown>, ui?: ExtensionUI): Pro
             sessionPath: join(dir, "s.jsonl"),
             cwd: dir,
         });
-        if (ui) session.bindExtensions({ ui });
+        if (ui) session.bindExtensions({ ui: typeof ui === "function" ? ui(session) : ui });
         let end: ToolEnd | undefined;
         session.subscribe((event) => {
             if (event.type === "tool_execution_end") end = { result: event.result, isError: event.isError };
@@ -119,6 +122,18 @@ async function runOnce(toolArgs: Record<string, unknown>, ui?: ExtensionUI): Pro
     const end = await runOnce({ question: "Pick?", options: [] }, ui);
     assert.equal(end.isError, true);
     assert.equal(calls.length, 0);
+}
+
+{
+    // abort 经过 session：对话框等待中用户按 Ctrl+C（session.abort）→ 结果是 ERROR: Operation aborted，isError
+    const end = await runOnce(args, (session) => ({
+        confirm: async () => false,
+        select: async () => {
+            session.abort();
+            return undefined;
+        },
+    }));
+    assert.deepEqual(end, { result: "ERROR: Operation aborted", isError: true });
 }
 
 console.log("question smoke ok");

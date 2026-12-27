@@ -71,6 +71,8 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 - 重名：交给 `ToolRegistry`，它遇到重名会抛 `Tool already registered`，`createSession` reject。
 - `createCodingAgentSession` 的参数不再接受 `toolRegistry`（`Omit` 里去掉）：注册表由 session 用 `tools` 和 `extensionTools` 自己建，参考 pi。外部传入的注册表会让 Agent 不读 `tools`，extension 工具会悄悄丢失。agent 层的 `toolRegistry` 选项保留，直接使用 `@mini-pi/agent` 时仍可传。
 
+`src/extensions/extension-tools.ts` 里还有 `defineExtensionTool(tool)`：原样返回，只用来让 TypeScript 从 `parameters` 推断 `execute` 的 `args` 类型（对应 agent 层的 `defineTool`）。
+
 **4. question 工具**（`src/extensions/question.ts`）
 
 - 工厂函数 `createQuestionTool(): ExtensionTool`。
@@ -141,4 +143,5 @@ AI 提议，用户已确认（2026-12-26）：
 - 选中时的文本格式 `User selected: <选项>`。
 
 [2026-12-14 的决定](../decisions/2026-12-14-roadmap-question-tool-and-tui.md)里"会改 agent 层 `Tool` 接口"不再成立，已由 [2026-12-26 的决定](../decisions/2026-12-26-extension-tools-in-coding-agent.md)替代。
-- coding-agent 不再接受 `toolRegistry`（2026-12-27）：替代原来"同时传 `toolRegistry` 和 `extensionTools` 时报错"；agent 层的 `toolRegistry` 保留。
+- coding-agent 不再接受 `toolRegistry`（2026-12-27，用户拍板）：替代原来"同时传 `toolRegistry` 和 `extensionTools` 时报错"；agent 层的 `toolRegistry` 保留。见[决定](../decisions/2026-12-27-coding-agent-no-tool-registry.md)。
+- `defineExtensionTool`（2026-12-27，用户实现时加入）：和 agent 层的 `defineTool` 一样，从 `parameters` 推断 `execute` 的 `args` 类型；从包里导出。

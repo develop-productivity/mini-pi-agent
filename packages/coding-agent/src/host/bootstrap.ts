@@ -6,6 +6,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { apiConfigFromEnv } from "@mini-pi/ai";
+import type { StreamFn } from "@mini-pi/agent";
 import { createSession } from "../runtime/sdk.ts";
 import type { CodingAgentSession } from "../runtime/coding-agent-session.ts";
 import type { HostOptions } from "./types.ts";
@@ -89,6 +90,8 @@ export interface HostSession {
 export interface CreateHostSessionDeps {
     /** MCP 的诊断信息写到哪；默认 stderr（rpc 模式下 stdout 只能有协议数据）。 */
     onDiagnostic?: (message: string) => void;
+    /** 测试用：代替 options.api 创建的模型连接（比如带脚本的 mock），检查宿主装了哪些工具、工具怎么被调用。 */
+    streamFn?: StreamFn;
 }
 
 /**
@@ -120,7 +123,8 @@ export async function createHostSession(options: HostOptions, deps: CreateHostSe
     try {
         ({ session } = await createSession({
             model: options.model,
-            api: options.api,
+            // SDK 里 streamFn 优先于 api
+            ...(deps.streamFn ? { streamFn: deps.streamFn } : { api: options.api }),
             cwd: options.cwd,
             // 传了 tools 就不再用 SDK 的默认值，所以内置工具要自己带上
             ...(mcp ? { tools: [...createBuiltinTools({ cwd: options.cwd }), ...mcp.tools] } : {}),
