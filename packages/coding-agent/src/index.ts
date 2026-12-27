@@ -16,3 +16,5 @@ export type { CompactionSettings, CompactionResult } from "./compaction/index.ts
 export * from "./runtime/tool-hooks.ts"
 export * from "./permissions/permission-gate.ts"
 export * from "./extensions/types.ts"
+export * from "./extensions/extension-tools.ts"
+export * from "./extensions/question.ts"
