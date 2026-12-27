@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { parseHostArgs } from "../src/host/args.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "../src/host/modes/rpc/jsonl.ts";
-import { ENV_CONTEXT_WINDOW, ENV_SESSION_DIR, resolveHostOptions } from "../src/host/bootstrap.ts";
+import { ENV_CONTEXT_WINDOW, ENV_SESSION_DIR, hostExtensionTools, resolveHostOptions } from "../src/host/bootstrap.ts";
 import { createRenderer } from "../src/host/renderer.ts";
 
 // 参数解析
@@ -56,6 +56,13 @@ assert.equal(options.model, "mock");
 // 没加 --confirm-dangerous 时没有这个键；加了就带上 true
 assert.ok(!("confirmDangerous" in options));
 assert.equal(resolveHostOptions({ confirmDangerous: true }, env, cwd).confirmDangerous, true);
+// question 工具：有 UI 的模式（interactive 是默认、rpc）装上，print 不装（没有 key，不是 false）
+assert.equal(resolveHostOptions({}, env, cwd).questionTool, true);
+assert.equal(resolveHostOptions({ mode: "interactive" }, env, cwd).questionTool, true);
+assert.equal(resolveHostOptions({ mode: "rpc" }, env, cwd).questionTool, true);
+assert.ok(!("questionTool" in resolveHostOptions({ mode: "print", messages: ["hi"] }, env, cwd)), "print 模式不应带 questionTool 键");
+assert.deepEqual(hostExtensionTools(resolveHostOptions({}, env, cwd)).map((tool) => tool.name), ["question"]);
+assert.deepEqual(hostExtensionTools(resolveHostOptions({ mode: "print", messages: ["hi"] }, env, cwd)), []);
 
 // session 路径优先级：--session > --session-dir > MINI_PI_SESSION_DIR > <cwd>/.sessions
 assert.ok(options.sessionPath.startsWith(join(cwd, ".sessions") + "/"));

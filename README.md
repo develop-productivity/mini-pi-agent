@@ -96,6 +96,10 @@ callLLM       demo/min_agent_loop.ts 里这个函数还包含一层"格式翻译
 
 server 需要的密钥（如上面的 `AMAP_MAPS_API_KEY`）可以放在 `.env` 或环境变量里，子进程会继承；也可以写在配置的 `env` 字段里。连不上的 server 会在 stderr 报告并跳过，不影响启动。MCP server 以当前用户的权限运行，只配置自己信任的 server。
 
+## question 工具
+
+interactive 和 rpc 模式下，模型可以调用 `question` 工具：给出一个问题和几个选项，由用户选择，选中的结果交回模型（参考 pi 的 question 示例）。interactive 模式在终端里显示选项；rpc 模式通过 `extension_ui_request` 交给调用方回答。用户取消时模型会收到 `User cancelled the selection`。print 模式没有界面，不装这个工具。
+
 ## 安全与隔离
 
 mini-pi 以启动它的用户和进程的权限运行，核心不内置权限系统（参考 pi）。文件工具会拒绝工作区之外的路径（包括经由符号链接），但 bash 不受这个限制。需要更强的边界时，把整个 agent 放进容器或沙箱里运行。权限确认插件默认不装，加 `--confirm-dangerous` 启用：执行危险的 bash 命令（`rm -rf`、`sudo`、`chmod/chown 777`）前询问用户，可选允许一次、本 session 内始终允许或拒绝；没有界面的 print 模式直接拦截，rpc 模式通过 `extension_ui_request` 交给调用方回答。它只是防误操作的安全网（规则匹配能被绕过），不是安全边界。

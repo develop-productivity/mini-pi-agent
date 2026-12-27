@@ -1,6 +1,6 @@
 # extension 工具和 question 工具（让用户从选项中选择）
 
-2026-12-20 · 用户起草，AI 整理 · 用户已确认（2026-12-26），待实现
+2026-12-20 · 用户起草，AI 整理 · 用户已确认（2026-12-26），已实现
 
 ## 要解决什么
 
@@ -80,7 +80,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 
 **5. 宿主接入**
 
-- 宿主按运行模式决定：interactive、rpc 装上 question；print 不装（没有 UI，装了模型也只会拿到错误）。
+- 宿主按运行模式决定：interactive、rpc 装上 question；print 不装（没有 UI，装了模型也只会拿到错误）。实现：`resolveHostOptions` 按 `--mode` 设 `HostOptions.questionTool`，`hostExtensionTools(options)` 返回要装的工具，`createHostSession` 经 `extensionTools` 交给 SDK。
 - 万一 print 模式下 SDK 调用方自己装了，按失败表"没有 UI"处理。
 
 ### 失败表

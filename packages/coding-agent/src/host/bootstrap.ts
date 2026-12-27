@@ -14,6 +14,8 @@ import { createPermissionGate } from "../permissions/permission-gate.ts";
 import { createBuiltinTools } from "../tools/builtin.ts";
 import { loadMcpConfig } from "../mcp/loader.ts";
 import { connectMcpServers, type McpConnection } from "../mcp/connect.ts";
+import { createQuestionTool } from "../extensions/question.ts";
+import type { ExtensionTool } from "../extensions/types.ts";
 
 /** 没设 MODEL 时的默认模型。只给能确定模型名的 provider 设默认值，其他的必须显式指定。 */
 const DEFAULT_MODELS: Record<string, string> = {
@@ -62,7 +64,19 @@ export function resolveHostOptions(
     const mcpConfig = args.mcpConfig
         ? { path: resolve(cwd, args.mcpConfig), required: true }
         : { path: join(home, ".mini-pi", "mcp.json"), required: false };
-    return { cwd, api, model, sessionPath, mcpConfig, ...(contextWindow !== undefined ? { contextWindow } : {}), ...(args.confirmDangerous ? { confirmDangerous: true } : {}) };
+    // question 工具要弹对话框：只在有 UI 的模式（interactive、rpc）装；不传 --mode 时是 interactive
+    const questionTool = (args.mode ?? "interactive") !== "print";
+    return {
+        cwd, api, model, sessionPath, mcpConfig,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(args.confirmDangerous ? { confirmDangerous: true } : {}),
+        ...(questionTool ? { questionTool: true } : {}),
+    };
+}
+
+/** Host 装给 session 的 extension 工具（单独成函数，测试不用建 session 就能检查）。 */
+export function hostExtensionTools(options: HostOptions): ExtensionTool[] {
+    return options.questionTool ? [createQuestionTool()] : [];
 }
 
 /** Host 持有的 session 和它启动的资源（MCP server 子进程）；退出时调用 dispose 一起清理。 */
@@ -118,6 +132,8 @@ export async function createHostSession(options: HostOptions, deps: CreateHostSe
             },
             // 权限确认默认不装（和 pi 一样）；装上后没有 UI 的模式会直接拦截危险命令
             ...(options.confirmDangerous ? { toolHooks: [createPermissionGate()] } : {}),
+            // extension 工具（question）：在 session 里和上面的 tools 合并，调用时读运行模式绑定的 UI
+            extensionTools: hostExtensionTools(options),
         }));
     } catch (error) {
         await mcp?.close(); // session 没建起来：已经启动的 MCP 子进程也要关掉

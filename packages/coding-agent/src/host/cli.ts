@@ -7,6 +7,7 @@
  *
  * 通用参数：--session <path>、--session-dir <dir>（或环境变量 MINI_PI_SESSION_DIR）、
  * --confirm-dangerous（危险的 bash 命令执行前确认，默认不装）。
+ * interactive、rpc 模式自动装上 question 工具（模型向用户提问并让用户选择），print 模式不装。
  *
  * 各模式只负责输入输出；session 的创建和销毁都在这里，三种模式共用。
  * 注意：rpc 模式下 stdout 只能出现协议数据，这里的提示和报错都写 stderr。

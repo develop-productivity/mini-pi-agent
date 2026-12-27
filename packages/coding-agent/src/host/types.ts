@@ -39,6 +39,11 @@ export interface HostOptions {
     /** 来自 --confirm-dangerous：为 true 时给 session 装上权限确认 extension（createPermissionGate）。 */
     confirmDangerous?: boolean;
     /**
+     * 运行模式有对话框 UI（interactive、rpc）时为 true：给 session 装上 question 工具（createQuestionTool）。
+     * print 模式没有 UI，不装：装了模型也只会拿到"没有 UI"的错误。
+     */
+    questionTool?: boolean;
+    /**
      * MCP 配置文件：--mcp-config 指定的（required: true，不存在就报错），
      * 或者默认位置 ~/.mini-pi/mcp.json（required: false，不存在就不连接 MCP）。
      * 没有这个键时不连接 MCP（直接构造 HostOptions 的测试、只用来显示信息的地方不需要它）。
