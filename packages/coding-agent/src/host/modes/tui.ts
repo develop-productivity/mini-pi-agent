@@ -28,6 +28,8 @@ import type { DiagnosticRouter } from "../diagnostics.ts";
 const ESCAPE_TIMEOUT_MS = 30;
 /** 粘贴开始了但一直没收到结束标记时的兜底：超过这么久就按已收到的部分处理（换行不会变成回车）。 */
 const PASTE_TIMEOUT_MS = 2000;
+/** 对话框打开时归它处理的按键；其余（打字、编辑键）交给输入框。 */
+const DIALOG_KEYS = new Set<Key["name"]>(["up", "down", "tab", "enter", "escape", "ctrl-c"]);
 /** 对话框刚打开的这段时间不认 Enter（防止打字时的回车直接选中默认项）。 */
 const DIALOG_ARM_DELAY_MS = 300;
 
@@ -85,7 +87,7 @@ export function runTuiMode(
     // AgentUI：renderer（事件翻译器）写到这里，最后都变成对话记录里的行
     const ui: AgentUI = {
         write: (text) => {
-            transcript.append(text);
+            transcript.append(text, undefined, true); // 流式片段
             renderer.requestRender();
         },
         writeLine: (text) => {
@@ -248,13 +250,13 @@ export function runTuiMode(
             if (exiting) return;
             // 对话框打开时，按键都交给它（包括 Esc、Ctrl+C：取消对话框，不中止整个运行）
             if (currentList) {
-                if (key.name === "char" || key.name === "paste" || key.name === "backspace") {
-                    // 对话框打开时打的字不丢：存进（隐藏的）输入框，关掉对话框后还在；
-                    // 用户显然在打字、没在看对话框，之后的回车要先按 ↑↓ 才算
-                    editor.handleInput(key);
-                    currentList.requireMove = true;
-                } else {
+                if (DIALOG_KEYS.has(key.name)) {
                     currentList.handleInput(key);
+                } else {
+                    // 对话框打开时打的字和编辑键（←→、Ctrl+W……）不丢：交给（隐藏的）输入框，关掉对话框后还在；
+                    // 用户显然在打字、没在看对话框，之前按过的 ↑↓ 作废，回车要重新选一次才算
+                    editor.handleInput(key);
+                    currentList.noteTyping();
                 }
                 continue;
             }

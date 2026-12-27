@@ -7,6 +7,7 @@ import { Container, Editor, SelectList, Text, Transcript } from "../src/tui/comp
 import { KeyParser, parseKeys, type Key } from "../src/tui/keys.ts";
 import { Renderer, type Component } from "../src/tui/renderer.ts";
 import { CURSOR_MARKER, sanitize, style, truncateToWidth, visibleWidth, wrapText } from "../src/tui/text.ts";
+import { createRenderer } from "../src/host/renderer.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 // ---- text：宽度、折行、截断 ----
@@ -74,6 +75,31 @@ assert.deepEqual(names("\x1b\x1b"), ["escape", "escape"]);
     assert.deepEqual(feed("\x1b"), []);
     assert.deepEqual(parser.flush().map((key) => key.name), ["escape"]);
     assert.equal(parser.hasPending, false);
+}
+
+{
+    // 粘贴的兜底超时到了（flush）还没收到结束标记：已收到的先交出，之后的内容仍算粘贴（换行不变成回车）
+    const parser = new KeyParser();
+    const show = (keys: Key[]) => keys.map((key) => (key.name === "char" ? key.char : key.name === "paste" ? `paste:${key.text}` : key.name));
+    assert.deepEqual(show(parser.feed("\x1b[200~line1\nli", 0)), []);
+    assert.equal(parser.inPaste, true);
+    assert.deepEqual(show(parser.flush(50)), ["paste:line1\nli"]);
+    assert.equal(parser.inPaste, true, "兜底之后仍在粘贴状态");
+    assert.deepEqual(show(parser.feed("ne2\nrm -rf x\n", 100)), ["paste:ne2\nrm -rf x\n"]);
+    assert.deepEqual(show(parser.feed("tail\x1b[2", 200)), ["paste:tail"], "末尾可能是半个结束标记：先留着");
+    assert.deepEqual(show(parser.feed("01~ok\r", 300)), ["o", "k", "enter"], "结束标记之后恢复普通按键");
+    assert.equal(parser.inPaste, false);
+
+    // 粘贴开始标记本身被拆开：也按粘贴等（等得久一点）
+    const split = new KeyParser();
+    assert.deepEqual(split.feed("\x1b[20"), []);
+    assert.equal(split.inPaste, true);
+
+    // 结束标记一直不来：超过 10 秒没有新输入，就退出粘贴状态（之后打的字不能永远都算粘贴）
+    const lost = new KeyParser();
+    lost.feed("\x1b[200~abc", 0);
+    lost.flush(2_000);
+    assert.deepEqual(show(lost.feed("x\r", 60_000)), ["x", "enter"]);
 }
 
 // ---- 渲染器 ----
@@ -230,10 +256,23 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     assert.deepEqual(dirty.render(40), ["a       b c"]);
     // 流式输出：Tab 接在行中间时按整行对齐；控制序列被拆在两个 delta 里也能去掉
     const streaming = new Transcript();
-    streaming.append("abc");
-    streaming.append("\td\x1b[3");
-    streaming.append("1me\n");
+    streaming.append("abc", undefined, true);
+    streaming.append("\td\x1b[3", undefined, true);
+    streaming.append("1me\n", undefined, true);
     assert.deepEqual(streaming.render(40), ["abc     de"]);
+    // 没有结束符的 OSC（比如被截断的超链接）：不能把之后追加的内容吞掉
+    const osc = new Transcript();
+    osc.append("  ✓ \x1b]8;;https://example.com/" + "a".repeat(200) + "\n");
+    osc.append("> next question\n");
+    osc.append("reply", undefined, true);
+    osc.append(" \x1b]8;;https://example.com/" + "b".repeat(100), undefined, true); // 流式片段里很长的半截 OSC：不留
+    osc.append(" text\n", undefined, true);
+    assert.deepEqual(osc.render(80), ["  ✓ ", "> next question", "reply  text"]);
+    // CRLF：行尾的 \r 只是回车（包括被拆在两个片段里的 \r\n），不清空这一行
+    const crlf = new Transcript();
+    crlf.append("HTTP/1.1 200 OK\r\nabc\r", undefined, true);
+    crlf.append("\nxyz\n", undefined, true);
+    assert.deepEqual(crlf.render(40), ["HTTP/1.1 200 OK", "abc", "xyz"]);
 }
 
 {
@@ -317,6 +356,14 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     assert.ok(typing.render(60).some((line) => line.includes("先按 ↑↓")));
     typing.handleInput({ name: "enter" });
     assert.equal(picked, "not called", "没按方向键：Enter 不算");
+    typing.handleInput({ name: "tab" });
+    typing.handleInput({ name: "enter" });
+    assert.equal(picked, "not called", "打字时顺手按的 Tab 不算选过");
+    typing.handleInput({ name: "down" });
+    typing.noteTyping(); // 按过 ↓ 之后又打了字：要重新选
+    typing.handleInput({ name: "enter" });
+    assert.equal(picked, "not called", "打字之后之前按的 ↓ 作废");
+    typing.handleInput({ name: "up" });
     typing.handleInput({ name: "down" });
     typing.handleInput({ name: "enter" });
     assert.equal(picked, "Deny");
@@ -332,6 +379,14 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     // Container 和 Text
     const container = new Container([new Text("ab\ncd"), new Text(""), new Text("xyz", style.red)]);
     assert.deepEqual(container.render(10).map((line) => line.replace(/\x1b\[\d+m/g, "")), ["ab", "cd", "xyz"]);
+}
+
+{
+    // 工具结果预览：CRLF 的结果第一行末尾的 \r 不是内容（interactive 和 tui 共用 renderer）
+    const lines: string[] = [];
+    const listener = createRenderer({ write: () => {}, writeLine: (text) => lines.push(text), setStatus: () => {} });
+    listener({ type: "tool_execution_end", toolCallId: "c1", toolName: "bash", result: "HTTP/1.1 200 OK\r\nServer: x\r\n", isError: false } as never, new AbortController().signal);
+    assert.deepEqual(lines, ["  ✓ HTTP/1.1 200 OK …"]);
 }
 
 console.log("tui smoke ok");

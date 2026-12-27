@@ -103,10 +103,10 @@ export function wrapText(text: string, width: number): string[] {
  * 任何控制序列，用于清理外来文字：CSI（ESC [ …）、OSC / DCS / APC 等字符串序列（ESC ] … BEL）、
  * ESC 加一个 0x40–0x5f 的字符（其余 Fe 序列）。孤立的 ESC 只去掉它自己，不吞后面的正常字符。
  */
-const ANY_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\])?/g;
+const ANY_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\])?/g; // 字符串序列不跨行：没有结束符时不能把换行一起吞掉
 
 /** 文字末尾一段还没写完的控制序列（流式输出时一个序列可能被拆在两个 delta 里）。 */
-export const INCOMPLETE_ESCAPE_AT_END = /\x1b(?:\[[0-?]*[ -/]*|[\]_P^][^\x07\x1b]*)?$/;
+export const INCOMPLETE_ESCAPE_AT_END = /\x1b(?:\[[0-?]*[ -/]*|[\]_P^][^\x07\x1b\n]*)?$/;
 
 /**
  * 清理要显示的外来文字（模型回复、工具结果、诊断）：
@@ -121,6 +121,7 @@ export function sanitize(text: string, startColumn = 0): string {
         .replace(ANY_ESCAPE, "")
         .replace(/\r\n/g, "\n")
         .split("\n")
+        .map((line) => line.replace(/\r+$/, "")) // 行尾的 \r（CRLF 被拆开、或 CRLF 的最后一行）只是回车，不是"覆盖重写"
         .map((line) => (line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line))
         .join("\n")
         .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");

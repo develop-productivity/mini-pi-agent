@@ -9,7 +9,7 @@ import type { AgentUI } from "./types.ts";
 const PREVIEW_LIMIT = 200;
 
 function preview(text: string): string {
-    const firstLine = text.split("\n", 1)[0] ?? "";
+    const firstLine = (text.split("\n", 1)[0] ?? "").replace(/\r$/, ""); // CRLF 的结果：第一行末尾的 \r 不是内容
     const clipped = firstLine.length > PREVIEW_LIMIT ? `${firstLine.slice(0, PREVIEW_LIMIT)}…` : firstLine;
     return text.includes("\n") ? `${clipped} …` : clipped;
 }

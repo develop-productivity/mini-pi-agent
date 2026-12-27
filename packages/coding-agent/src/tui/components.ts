@@ -51,13 +51,21 @@ export class Transcript implements Component {
     /**
      * 追加文字。text 按 \n 分段：第一段接在开着的最后一行后面（流式输出），其余每段新开一行；
      * 以 \n 结尾表示这一行结束（不新开空行）。paint 只对新开的行生效。
+     * streaming：这是流式输出的一个片段（后面还会接着来）。只有这时才把末尾没写完的控制序列留到下一次。
      */
-    append(raw: string, paint: (line: string) => string = (line) => line): void {
-        // 流式输出时一个控制序列可能被拆在两个 delta 里：末尾没写完的部分留到下一次，否则后半段会作为文字留下
-        let chunk = this.pendingEscape + raw;
-        const incomplete = INCOMPLETE_ESCAPE_AT_END.exec(chunk);
-        this.pendingEscape = incomplete ? incomplete[0] : "";
-        if (incomplete) chunk = chunk.slice(0, incomplete.index);
+    append(raw: string, paint: (line: string) => string = (line) => line, streaming = false): void {
+        // 流式输出时一个控制序列可能被拆在两个 delta 里：末尾没写完的部分留到下一次，否则后半段会作为文字留下。
+        // 只留"像是被拆开的"短序列（不跨行、不超过 64 个字符）：没有结束符的 OSC（比如被截断的超链接）
+        // 如果一直留着，会把之后追加的内容全部吞掉，对话记录就再也不更新了
+        let chunk = (streaming ? this.pendingEscape : "") + raw;
+        this.pendingEscape = "";
+        if (streaming) {
+            const incomplete = INCOMPLETE_ESCAPE_AT_END.exec(chunk);
+            if (incomplete && incomplete[0].length <= 64 && !incomplete[0].includes("\n")) {
+                this.pendingEscape = incomplete[0];
+                chunk = chunk.slice(0, incomplete.index);
+            }
+        }
         // 外来文字里的控制序列、Tab、\r 会打乱渲染；接在开着的行后面时，Tab 按整行的列数对齐
         const text = sanitize(chunk, this.open ? visibleWidth(this.lines.at(-1)!.text) : 0);
         if (text === "") return;
@@ -217,6 +225,12 @@ export class SelectList implements Component {
     /** 为 true 时要先按一次 ↑↓ 才认 Enter（见类的说明）。 */
     requireMove: boolean;
     private moved = false;
+
+    /** 对话框打开期间用户又打了字：之前按过的 ↑↓ 作废，要重新选一次才认 Enter。 */
+    noteTyping(): void {
+        this.requireMove = true;
+        this.moved = false;
+    }
     /** 确认时传选中的项，取消时传 undefined。只调用一次。 */
     onDone: (choice: string | undefined) => void = () => {};
 
@@ -235,9 +249,13 @@ export class SelectList implements Component {
                 this.moved = true;
                 break;
             case "down":
-            case "tab":
                 this.index = (this.index + 1) % this.choices.length;
                 this.moved = true;
+                break;
+            case "tab":
+                // 用户在打字时顺手按的 Tab 不能算"选过了"（权限确认的第二项是本会话始终允许），干脆不响应
+                if (this.requireMove) break;
+                this.index = (this.index + 1) % this.choices.length;
                 break;
             case "enter":
                 if (Date.now() - this.openedAt < this.armDelayMs) break; // 刚打开：这个回车多半是打字时顺手按的

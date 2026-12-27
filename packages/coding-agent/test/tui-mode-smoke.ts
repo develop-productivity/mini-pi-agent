@@ -311,7 +311,8 @@ try {
         vt.input("go\r");
         await waitFor(() => vt.text().includes("Allow once"), "权限确认对话框", vt);
         await tick(350);
-        vt.input("also check x\r"); // 用户没注意到对话框，继续打插话并回车
+        vt.input("also chekc"); // 用户没注意到对话框，继续打插话
+        vt.input("\x17check x\r"); // Ctrl+W 删掉打错的词（编辑键也交给输入框），再回车
         await tick(50);
         assert.ok(vt.text().includes("Allow once"), "回车没有选中 Allow once");
         assert.ok(vt.text().includes("先按 ↑↓"), "提示先按方向键");

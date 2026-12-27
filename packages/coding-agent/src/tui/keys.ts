@@ -33,6 +33,9 @@ export type Key =
     /** 括号粘贴（bracketed paste）的内容：整段作为输入，不逐个当按键（粘贴里的换行不能触发发送）。 */
     | { name: "paste"; text: string };
 
+/** 粘贴开始后超过这么久没有任何新输入，就当结束标记丢了（见 KeyParser.pasteOpen）。 */
+const PASTE_ABANDON_MS = 10_000;
+
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 
@@ -86,13 +89,39 @@ const SS3_PATTERN = /^\x1bO[@-~]/;
  */
 export class KeyParser {
     private buffer = "";
+    /**
+     * 粘贴的兜底超时到了、但还没收到结束标记：已收到的部分先交出去，之后收到的内容仍然算粘贴（换行不当回车），
+     * 直到结束标记出现。否则网络卡顿超过兜底时间时，粘贴的后半段会逐行作为 prompt 发出去。
+     */
+    private pasteOpen = false;
+    /** pasteOpen 时最后一次收到输入的时间：超过 PASTE_ABANDON_MS 没有新内容，就当结束标记丢了，退出粘贴状态。 */
+    private lastPasteInput = 0;
 
-    /** 喂入一块输入，返回已经完整的按键。 */
-    feed(data: string): Key[] {
+    /** 喂入一块输入，返回已经完整的按键。now：当前时间（毫秒），测试里可以传入。 */
+    feed(data: string, now: number = Date.now()): Key[] {
+        // 终端万一一直不发结束标记：不能让之后打的字永远都算粘贴（回车就再也发不出去了）
+        if (this.pasteOpen && now - this.lastPasteInput > PASTE_ABANDON_MS) this.pasteOpen = false;
         this.buffer += data;
-        const { keys, rest } = parse(this.buffer, false);
+        const keys: Key[] = [];
+        if (this.pasteOpen) {
+            this.lastPasteInput = now;
+            const end = this.buffer.indexOf(PASTE_END);
+            if (end === -1) {
+                // 还没结束：除了末尾可能是半个结束标记的部分，都作为粘贴交出
+                const keep = partialSuffix(this.buffer, PASTE_END);
+                const text = this.buffer.slice(0, this.buffer.length - keep);
+                if (text) keys.push({ name: "paste", text });
+                this.buffer = this.buffer.slice(this.buffer.length - keep);
+                return keys;
+            }
+            const text = this.buffer.slice(0, end);
+            if (text) keys.push({ name: "paste", text });
+            this.buffer = this.buffer.slice(end + PASTE_END.length);
+            this.pasteOpen = false;
+        }
+        const { keys: parsed, rest } = parse(this.buffer, false);
         this.buffer = rest;
-        return keys;
+        return [...keys, ...parsed];
     }
 
     /** 缓冲里有没收完的序列（调用方据此设一个短超时，到时调用 flush）。 */
@@ -100,17 +129,38 @@ export class KeyParser {
         return this.buffer !== "";
     }
 
-    /** 缓冲里是一段还没收到结束标记的粘贴（调用方应该等久一点：粘贴的块之间可能隔几百毫秒）。 */
+    /**
+     * 缓冲里是一段还没收到结束标记的粘贴，或者可能是粘贴开始标记的前半截（"\x1b[20"）：
+     * 调用方应该等久一点，粘贴的块之间可能隔几百毫秒。
+     */
     get inPaste(): boolean {
-        return this.buffer.startsWith(PASTE_START);
+        return this.pasteOpen || this.buffer.startsWith(PASTE_START) || (this.buffer.length > 1 && PASTE_START.startsWith(this.buffer));
     }
 
-    /** 不再等后续字节：缓冲里剩下的按"已经完整"解析（单独的 ESC → Esc 键，没结束的粘贴 → 已收到的部分）。 */
-    flush(): Key[] {
+    /**
+     * 不再等后续字节：缓冲里剩下的按"已经完整"解析（单独的 ESC → Esc 键）。
+     * 没结束的粘贴：已收到的部分作为粘贴交出，之后的内容仍算粘贴，直到结束标记（见 pasteOpen）。
+     */
+    flush(now: number = Date.now()): Key[] {
+        if (this.pasteOpen || this.buffer.startsWith(PASTE_START)) {
+            const text = this.pasteOpen ? this.buffer : this.buffer.slice(PASTE_START.length);
+            this.buffer = "";
+            this.pasteOpen = true;
+            this.lastPasteInput = now;
+            return text ? [{ name: "paste", text }] : [];
+        }
         const { keys } = parse(this.buffer, true);
         this.buffer = "";
         return keys;
     }
+}
+
+/** text 末尾和 marker 开头重合的最长长度（末尾可能是被拆开的半个标记）。 */
+function partialSuffix(text: string, marker: string): number {
+    for (let n = Math.min(text.length, marker.length - 1); n > 0; n--) {
+        if (marker.startsWith(text.slice(-n))) return n;
+    }
+    return 0;
 }
 
 /** 一次性解析一段完整的输入（测试和不需要缓冲的地方用）。 */
