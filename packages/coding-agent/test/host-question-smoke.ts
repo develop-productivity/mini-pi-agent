@@ -54,7 +54,11 @@ try {
             },
         };
     }
-    const hostOptions = (args: HostArgs) => resolveHostOptions(args, { PROVIDER: "mock" }, dir, dir);
+    // 每个 host 用自己的 session 文件：默认文件名是毫秒时间戳，同一毫秒建两个 host 会打开同一个文件、接着上一个的历史，
+    // 而 mock 按历史里的 assistant 轮数选脚本步骤，就会跳过工具调用（CI 上偶发失败过）
+    let sessionCount = 0;
+    const hostOptions = (args: HostArgs) =>
+        resolveHostOptions({ ...args, session: join(dir, `s${++sessionCount}.jsonl`) }, { PROVIDER: "mock" }, dir, dir);
 
     // 工具列表：interactive（默认）和 rpc 发给模型的工具里有 question，print 没有；内置工具都还在
     const cases: [HostArgs, boolean][] = [
