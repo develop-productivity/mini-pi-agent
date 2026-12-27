@@ -98,7 +98,9 @@ server 需要的密钥（如上面的 `AMAP_MAPS_API_KEY`）可以放在 `.env` 
 
 ## question 工具
 
-interactive 和 rpc 模式下，模型可以调用 `question` 工具：给出一个问题和几个选项，由用户选择，选中的结果交回模型（参考 pi 的 question 示例）。interactive 模式在终端里显示选项；rpc 模式通过 `extension_ui_request` 交给调用方回答。用户取消时模型会收到 `User cancelled the selection`。print 模式没有界面，不装这个工具。
+interactive 和 rpc 模式下，模型可以调用 `question` 工具：给出一个问题和几个选项，由用户选择，选中的结果交回模型（参考 pi 的 question 示例）。interactive 模式在终端里显示选项；rpc 模式通过 `extension_ui_request` 交给调用方回答。用户取消时模型会收到 `User cancelled the selection`。print 模式没有界面，不装这个工具；输入关闭后（比如管道输入读完）也按没有界面处理，模型会被告知改在回复里提问。
+
+**rpc 调用方必须处理 `extension_ui_request`**（至少回 `{ "type": "extension_ui_response", "id": ..., "cancelled": true }`）：question 不设超时，不回答的话这一轮会一直等，直到 abort 或关闭 stdin。
 
 ## 安全与隔离
 

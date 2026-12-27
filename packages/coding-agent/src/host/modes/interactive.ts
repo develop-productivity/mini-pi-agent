@@ -218,6 +218,9 @@ export function runInteractiveMode(
     return new Promise((resolve) => {
         rl.on("close", async () => {
             closed = true;
+            // 没人能回答了：解绑 UI，之后的 extension 按"没有 UI"处理（question 抛出、权限确认直接拦截），
+            // 不再把"没人回答"当成"用户取消"
+            session.bindExtensions({ ui: undefined });
             // stdin 被关掉（比如管道输入读完）时，等当前这次运行结束再返回
             pendingDialog?.(undefined); // 等待中的对话框按取消返回，否则 running 永远结束不了
             if (running) await running;

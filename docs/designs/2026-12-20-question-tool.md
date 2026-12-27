@@ -91,6 +91,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 |---|---|---|---|
 | 用户选中一项 | `select` 返回选项 | 返回 | `User selected: <选项>` |
 | 用户取消 | `select` 返回 `undefined`，且 `ctx.signal` 没有 abort | 返回（不算错误，参考 pi） | `User cancelled the selection` |
+| 输入已关闭（管道读完、rpc 调用方关掉 stdin） | interactive / rpc 检测到输入关闭时 `bindExtensions({ ui: undefined })` 解绑，之后 `ctx.ui` 不存在 | 同"没有 UI" | 同"没有 UI"。关闭那一刻正在等的对话框仍按取消返回（工具已经拿到 UI，分不出来） |
 | 没有 UI（print 模式） | `ctx.ui` 不存在 | 抛出（工具失败） | `No UI available (non-interactive mode); ask the user in your reply instead` |
 | 选项是空数组 | 参数 schema 的 `minItems: 1`，executor 校验参数时拒绝，`execute` 不运行 | 工具失败 | 参数校验错误（由 executor 生成） |
 | abort（Ctrl+C） | `select` 返回 `undefined`，且 `ctx.signal.aborted` | 抛出（工具失败） | `Operation aborted`（executor 加前缀后是 `ERROR: Operation aborted`，和其他被中止的工具一致）。这一轮不会再调用模型，下一轮模型会在历史里看到 |
@@ -145,3 +146,4 @@ AI 提议，用户已确认（2026-12-26）：
 [2026-12-14 的决定](../decisions/2026-12-14-roadmap-question-tool-and-tui.md)里"会改 agent 层 `Tool` 接口"不再成立，已由 [2026-12-26 的决定](../decisions/2026-12-26-extension-tools-in-coding-agent.md)替代。
 - coding-agent 不再接受 `toolRegistry`（2026-12-27，用户拍板）：替代原来"同时传 `toolRegistry` 和 `extensionTools` 时报错"；agent 层的 `toolRegistry` 保留。见[决定](../decisions/2026-12-27-coding-agent-no-tool-registry.md)。
 - `defineExtensionTool`（2026-12-27，用户实现时加入）：和 agent 层的 `defineTool` 一样，从 `parameters` 推断 `execute` 的 `args` 类型；从包里导出。
+- 审查第 1 轮（2026-12-27）：rpc 仍默认装 question、不设超时，在 README 和 rpc 协议说明里写明调用方必须处理 `extension_ui_request`；输入关闭时解绑 UI，按"没有 UI"处理（权限确认插件也随之直接拦截危险命令）。见[审查记录](../reviews/2026-12-27-question-tool.md)。

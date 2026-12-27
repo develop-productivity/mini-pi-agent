@@ -280,6 +280,8 @@ export function runRpcMode(session: CodingAgentSession, io: RpcIO = { input: std
                 // 调用方关闭 stdin：等待中的对话框按取消返回（否则 running 永远结束不了），
                 // 再等当前运行结束，dispose 和退出由 cli.ts 负责。finish 会从 Map 里删除自己：Map 遍历时删除当前项是安全的
                 inputClosed = true;
+                // 没人能回答了：解绑 UI，之后的 extension 按"没有 UI"处理（question 抛出、权限确认直接拦截）
+                session.bindExtensions({ ui: undefined });
                 for (const finish of pendingDialogs.values()) finish(undefined);
                 if (running) await running;
                 resolve();

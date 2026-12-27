@@ -53,6 +53,7 @@ export type RpcResponse =
  * mini-pi → 调用方：extension 要弹对话框（ExtensionUI.confirm / select）。
  * 调用方用 extension_ui_response 回答，id 原样带回；timeout（毫秒）到了 mini-pi 按取消处理，调用方可以据此显示倒计时。
  * abort / 超时后 mini-pi 不再等这个 id，也不另发通知；之后收到的回答会被忽略。
+ * 调用方必须处理这个请求（至少回 cancelled）：question 工具默认装上且不设超时，不回答这一轮会一直等到 abort 或关闭 stdin。
  */
 export type RpcExtensionUIRequest =
     | { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string; timeout?: number }

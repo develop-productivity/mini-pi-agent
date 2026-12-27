@@ -12,6 +12,7 @@ import type { StreamFn } from "@mini-pi/agent";
 import type { HostArgs } from "../src/host/args.ts";
 import { createHostSession, resolveHostOptions } from "../src/host/bootstrap.ts";
 import { runRpcMode } from "../src/host/modes/rpc/rpc-mode.ts";
+import { runInteractiveMode } from "../src/host/modes/interactive.ts";
 
 type Line = { type: string; id?: string; [key: string]: unknown };
 
@@ -102,6 +103,37 @@ try {
         } finally {
             await host.dispose();
         }
+    }
+
+    // 输入关闭后（管道读完、调用方关掉 stdin）：解绑 UI，question 按"没有 UI"抛出，不能说成"用户取消"
+    const questionCall = [
+        { text: "", toolCalls: [{ name: "question", arguments: { question: "Which database?", options: ["Postgres", "SQLite"] } }] },
+        { text: "done" },
+    ];
+    for (const mode of ["rpc", "interactive"] as const) {
+        const { streamFn } = mockStream(questionCall);
+        const options = hostOptions(mode === "rpc" ? { mode: "rpc" } : {});
+        const host = await createHostSession(options, { streamFn });
+        const ends: { result: string; isError: boolean }[] = [];
+        host.session.subscribe((event) => {
+            if (event.type === "tool_execution_end") ends.push({ result: event.result, isError: event.isError });
+        });
+        const input = new PassThrough();
+        const output = new PassThrough();
+        output.resume(); // 不检查输出，只是别让它堵住
+        try {
+            const done = mode === "rpc"
+                ? runRpcMode(host.session, { input, output })
+                : runInteractiveMode(host.session, options, { input, output });
+            // 一行输入后马上关闭：这一轮还在跑，模型调用 question 时已经没人能回答
+            input.end(mode === "rpc" ? `${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n` : "go\n");
+            await done;
+        } finally {
+            await host.dispose();
+        }
+        assert.equal(ends.length, 1, mode);
+        assert.equal(ends[0]?.isError, true, mode);
+        assert.match(ends[0]?.result ?? "", /^ERROR: No UI available/, mode);
     }
 } finally {
     rmSync(dir, { recursive: true, force: true });
