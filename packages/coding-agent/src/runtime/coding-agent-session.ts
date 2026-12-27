@@ -35,6 +35,8 @@ import {
     shouldCompact
 } from "../compaction/index.ts"
 import { createPersistenceHandler } from "./session-event.ts"
+import type { ExtensionTool } from "../extensions/types.ts"
+import { toAgentTools } from "../extensions/extension-tools.ts";
 
 export interface CodingAgentSessionOptions {
     sessionStorage?: SessionStorage;
@@ -43,7 +45,8 @@ export interface CodingAgentSessionOptions {
     abortSignal?: AbortSignal;
     compactionSettings?: CompactionSettings
     onListenerError?: SessionListenerErrorHandler;
-    toolHooks?: ToolHooks[]
+    toolHooks?: ToolHooks[],
+    extensionTools?: ExtensionTool[]
 }
 
 
@@ -292,13 +295,13 @@ export class CodingAgentSession {
  * agentOptions 去掉了 onListenerError 和 onLifecycleEvent：这两个由 session 自己负责
  * （监听器错误走 CodingAgentSessionOptions.onListenerError，生命周期处理是持久化），
  * 调用方再传会直接编译报错，而不是被悄悄忽略。
+ * 也去掉了 toolRegistry：工具的注册表由 session 用 tools 和 extensionTools 自己建（参考 pi），
+ * 外部传入的注册表会让 Agent 不读 tools，extension 工具就丢了。agent 层仍可直接传 toolRegistry。
  */
 export async function createCodingAgentSession(
-    agentOptions: Omit<AgentOptions, "onListenerError" | "onLifecycleEvent" | "beforeToolCall" | "afterToolCall">,
+    agentOptions: Omit<AgentOptions, "onListenerError" | "onLifecycleEvent" | "beforeToolCall" | "afterToolCall" | "toolRegistry">,
     agentSessionOptions: CodingAgentSessionOptions,
 ): Promise<CodingAgentSession>{
-    // 创建codingAgentSession
-    // 检查 sessionStorage 是否存在,agentConfig.tools 和 agentConfig.toolRegistry 是否冲突；
     // 4. 创建或复用 storage
     const sessionStorage = agentSessionOptions.sessionStorage
         ?? await SessionStorage.openOrCreate(agentSessionOptions.sessionPath, {
@@ -308,9 +311,13 @@ export async function createCodingAgentSession(
     // 先建一个空的绑定对象：Agent 先于 session 创建，hook 只能先拿到这个对象，
     // 之后 session.bindExtensions 往里写，hook 下次调用时读到的就是新值
     const bindings: ExtensionBindings = {};
+    const extensionAgentTools = toAgentTools(
+        agentSessionOptions.extensionTools ?? [],
+        () => bindings.ui,
+    );
+    // tools 和 toolRegistry 不会冲突：参数类型里去掉了 toolRegistry，注册表由 Agent 用合并后的 tools 建
     const agent = new Agent({
-        tools: agentOptions.tools,
-        toolRegistry: agentOptions.toolRegistry,
+        tools: [...(agentOptions.tools ?? []), ...extensionAgentTools],
         streamFn: agentOptions.streamFn,
         // 不传 onListenerError：Agent 只有 session 的转发监听器，外部监听器的错误在 session.emit 里处理
         initialState: {

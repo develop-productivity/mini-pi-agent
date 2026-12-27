@@ -5,6 +5,7 @@ import { createBuiltinTools } from "../tools/builtin.ts"
 import type { SessionListenerErrorHandler } from "./types.ts"
 import { type ToolHooks } from "./tool-hooks.ts"
 import { resolveCompactionSettings, type CompactionSettings } from "../compaction/index.ts"
+import type { ExtensionTool } from "../extensions/types.ts"
 
 export interface CreateSessionOptions {
     model: string;              // 必填：SDK 不替调用方选模型
@@ -16,6 +17,7 @@ export interface CreateSessionOptions {
     onListenerError?: SessionListenerErrorHandler; // 可选：监听器抛错时的回调（session 的所有事件，含 AgentEvent）
     compaction?: Partial<CompactionSettings>; // 可选：压缩设置，没给的字段用默认值（窗口小时按比例缩小），见 resolveCompactionSettings
     toolHooks?: ToolHooks[]
+    extensionTools?: ExtensionTool[]
 }
 
 export interface CreateSessionResult {
@@ -50,7 +52,8 @@ export async function createSession(options: CreateSessionOptions): Promise<Crea
         onListenerError: options.onListenerError,
         // 补全默认值并检查取值；值为 undefined 的键当作没给，写错直接抛错
         compactionSettings: resolveCompactionSettings(options.compaction),
-        toolHooks: options.toolHooks
+        toolHooks: options.toolHooks,
+        extensionTools: options.extensionTools
     }
     return {
         session: await createCodingAgentSession(agentOptions, codingAgentSessionOptions)

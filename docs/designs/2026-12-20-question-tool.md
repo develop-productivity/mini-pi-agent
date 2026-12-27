@@ -69,7 +69,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 - `CreateSessionOptions`（SDK）和 `CodingAgentSessionOptions` 各加一个 `extensionTools?: ExtensionTool[]`，和 `toolHooks` 并列。
 - `createCodingAgentSession` 里，在已有的 `bindings` 建好之后，用 `toAgentTools(extensionTools, () => bindings.ui)` 转换，接在 `agentOptions.tools` 后面一起交给 `Agent`。
 - 重名：交给 `ToolRegistry`，它遇到重名会抛 `Tool already registered`，`createSession` reject。
-- 调用方同时传了 `toolRegistry` 和 `extensionTools`：直接报错（不往调用方的 registry 里写东西）。SDK 只用 `tools`，不受影响。
+- `createCodingAgentSession` 的参数不再接受 `toolRegistry`（`Omit` 里去掉）：注册表由 session 用 `tools` 和 `extensionTools` 自己建，参考 pi。外部传入的注册表会让 Agent 不读 `tools`，extension 工具会悄悄丢失。agent 层的 `toolRegistry` 选项保留，直接使用 `@mini-pi/agent` 时仍可传。
 
 **4. question 工具**（`src/extensions/question.ts`）
 
@@ -120,7 +120,7 @@ export function toAgentTools(tools: readonly ExtensionTool[], getUI: () => Exten
 - 不需要真人：给 session 绑定一个假的 `ExtensionUI`，`select` 直接返回固定值（参考 permission gate smoke 的假 ui）。
 - 转换：extension 工具的 `execute` 拿到的 `ctx.ui` 是调用时绑定的那个；没绑定时 `ctx` 里没有 `ui` 键；`signal` 原样传过去。
 - question：选中、取消、没有 UI、abort 四种情况各一个用例，断言结果文本和是否为错误；空选项由参数校验拒绝。
-- 重名、`toolRegistry` 和 `extensionTools` 同时传时 `createSession` reject。
+- 重名时 `createSession` reject。
 - 宿主：interactive 和 rpc 的工具列表里有 question，print 没有；rpc 下模型调用 question 时输出 `extension_ui_request`（复用 rpc dialog smoke 的做法）。
 
 ## 用户的决定（2026-12-20）
@@ -138,7 +138,7 @@ AI 提议，用户已确认（2026-12-26）：
 
 - 类型和选项的名字：`ExtensionTool`、`ExtensionToolContext`、`extensionTools`、`toAgentTools`、`createQuestionTool`。
 - 宿主默认在 interactive、rpc 装上 question，print 不装。
-- 同时传 `toolRegistry` 和 `extensionTools` 时报错。
 - 选中时的文本格式 `User selected: <选项>`。
 
 [2026-12-14 的决定](../decisions/2026-12-14-roadmap-question-tool-and-tui.md)里"会改 agent 层 `Tool` 接口"不再成立，已由 [2026-12-26 的决定](../decisions/2026-12-26-extension-tools-in-coding-agent.md)替代。
+- coding-agent 不再接受 `toolRegistry`（2026-12-27）：替代原来"同时传 `toolRegistry` 和 `extensionTools` 时报错"；agent 层的 `toolRegistry` 保留。
