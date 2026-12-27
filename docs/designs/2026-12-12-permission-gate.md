@@ -127,7 +127,7 @@ await ctx.ui.select(`Dangerous command: ${command}`, ["Allow once", "Always allo
 - 调用方回 `{ type: "extension_ui_response", id, confirmed }`、`{ ..., value }` 或 `{ ..., cancelled: true }`。回答**不是命令**：在分派命令前单独处理，不回响应；id 找不到（已超时 / 已取消 / 已回答过）时忽略。
 - confirm 只认 `confirmed`；select 只认在 choices 里的 `value`；其余都按取消。
 - 用 `Map<id, 收尾函数>` 存等待中的请求；abort、超时、stdin 关闭时都按取消返回并从 Map 删除，不留悬空请求。取消不另发通知（和 pi 一致）。
-- stdin 关闭后，同一轮里再弹的对话框直接按取消、不发请求（模型被拦后常会换个写法再试，没人回答就会一直等）。interactive 同理。
+- stdin 关闭后，同一轮里再弹的对话框直接按取消、不发请求（模型被拦后常会换个写法再试，没人回答就会一直等）。interactive 同理。2026-12-27 起，输入关闭时还会解绑 UI（`bindExtensions({ ui: undefined })`），之后的危险命令走"没有 UI"分支，拦截原因是 `dangerous command blocked (no UI to confirm)`；这里的"直接按取消"只剩关闭前已拿到 UI 的调用会遇到。见 [question 工具审查记录](../reviews/2026-12-27-question-tool.md)。
 - 回答里带了 `cancelled` 就按取消，即使同时带了合法的 `confirmed` / `value`。
 - 新类型 `RpcExtensionUIRequest`（加进 `RpcOutput`）、`RpcExtensionUIResponse`（不进 `RpcCommand`）。
 

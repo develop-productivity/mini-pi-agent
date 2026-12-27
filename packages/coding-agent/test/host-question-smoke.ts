@@ -135,6 +135,62 @@ try {
         assert.equal(ends[0]?.isError, true, mode);
         assert.match(ends[0]?.result ?? "", /^ERROR: No UI available/, mode);
     }
+
+    // 输入关闭后，权限确认插件也按"没有 UI"拦截危险命令（解绑和 gate 用的是同一个 bindings）
+    for (const mode of ["rpc", "interactive"] as const) {
+        const { streamFn } = mockStream([{ text: "", toolCalls: [{ name: "bash", arguments: { command: "rm -rf build" } }] }, { text: "done" }]);
+        const options = hostOptions(mode === "rpc" ? { mode: "rpc", confirmDangerous: true } : { confirmDangerous: true });
+        const host = await createHostSession(options, { streamFn });
+        const ends: { result: string; isError: boolean }[] = [];
+        host.session.subscribe((event) => {
+            if (event.type === "tool_execution_end") ends.push({ result: event.result, isError: event.isError });
+        });
+        const input = new PassThrough();
+        const output = new PassThrough();
+        output.resume();
+        try {
+            const done = mode === "rpc"
+                ? runRpcMode(host.session, { input, output })
+                : runInteractiveMode(host.session, options, { input, output });
+            input.end(mode === "rpc" ? `${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n` : "go\n");
+            await done;
+        } finally {
+            await host.dispose();
+        }
+        assert.equal(ends.length, 1, mode);
+        assert.equal(ends[0]?.isError, true, mode);
+        assert.match(ends[0]?.result ?? "", /no UI to confirm/, mode);
+    }
+
+    // 关闭那一刻正在等的 question 对话框：工具已经拿到 UI，仍按取消返回（设计失败表"输入已关闭"一行的限制）
+    {
+        const { streamFn } = mockStream(questionCall);
+        const host = await createHostSession(hostOptions({ mode: "rpc" }), { streamFn });
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const lines: Line[] = [];
+        let buffer = "";
+        output.on("data", (chunk) => {
+            buffer += String(chunk);
+            let index: number;
+            while ((index = buffer.indexOf("\n")) >= 0) {
+                lines.push(JSON.parse(buffer.slice(0, index)) as Line);
+                buffer = buffer.slice(index + 1);
+            }
+        });
+        try {
+            const done = runRpcMode(host.session, { input, output });
+            input.write(`${JSON.stringify({ id: "p1", type: "prompt", message: "go" })}\n`);
+            await waitFor(() => lines.find((l) => l.type === "extension_ui_request"), "extension_ui_request");
+            input.end(); // 对话框弹出后、回答之前关闭输入
+            await done;
+            const end = lines.find((l) => l.type === "tool_execution_end");
+            assert.equal(end?.result, "User cancelled the selection");
+            assert.equal(end?.isError, false);
+        } finally {
+            await host.dispose();
+        }
+    }
 } finally {
     rmSync(dir, { recursive: true, force: true });
 }

@@ -15,4 +15,4 @@
 | 12-13 | [权限确认插件（permission gate）和 extension 对话框](2026-12-13-permission-gate.md) | 两轮完成，1 条必须修已修，已按用户决定修改 |
 | 12-14 | [接入 MCP 工具](2026-12-14-mcp-integration.md) | 三轮完成，2 条必须修已修，已按用户决定修改 |
 | 12-20 | [MCP 支持 2026-07-28 协议（兼容旧版）](2026-12-20-mcp-protocol-2026-07-28.md) | 三轮完成，无必须修，已按用户决定修改 |
-| 12-27 | [extension 工具和 question 工具](2026-12-27-question-tool.md) | 第 1 轮完成，已按用户决定修改，第 2 轮审查中 |
+| 12-27 | [extension 工具和 question 工具](2026-12-27-question-tool.md) | 第 2 轮完成，无必须修，已按建议修改，第 3 轮审查中 |

@@ -16,3 +16,13 @@
 | 4 | 需要人判断 | `toolRegistry` 的变更改掉了用户确认过的决定，记录里看不出是谁拍板，没有决定文件 | 无运行时影响 | 用户已在对话里拍板（"现在就改吧"），只补记录 | 新增[决定](../decisions/2026-12-27-coding-agent-no-tool-registry.md)，设计里注明用户拍板 |
 | 5 | 建议 | abort 只测了工具本身，没经过 session | 说不出现在会坏的场景 | 照建议改 | question smoke 加经过 session 的 abort 用例：对话框里 `session.abort()`，结果是 `ERROR: Operation aborted`、isError |
 | 6 | 建议 | 多导出了设计没列出的 `defineExtensionTool` | 无失败场景 | 照建议改 | 设计的方案和「用户的决定」里补上 |
+
+## 第 2 轮
+
+审查对象：提交 0e5de95、acda822。结论：第 1 轮 6 条都按用户的决定处理，反向验证（去掉两处解绑、删掉宿主接线）都会被 host question smoke 抓到；输入关闭时解绑 UI 后，权限确认插件仍会拦截危险命令，原因变成 `no UI to confirm`，已有的 interactive / rpc dialog smoke 都通过。没有必须修，没有需要人判断。
+
+| # | 级别 | 问题 | 失败场景 | 用户的决定 | 怎么改的 |
+|---|---|---|---|---|---|
+| 1 | 建议 | 权限确认设计里"stdin 关闭后再弹的对话框直接按取消"没跟着改 | 无运行时影响；照设计排查时对不上 | 没有需要人判断的条目，照建议改（用户事先决定） | 权限确认设计那一条补上 2026-12-27 起的解绑和新的拦截原因 |
+| 2 | 建议 | "权限确认插件也按没有 UI 拦截"没有专门的测试 | 说不出会坏的场景 | 同上 | host question smoke 加 interactive / rpc 输入关闭后危险命令结果是 `no UI to confirm` 的用例 |
+| 3 | 建议 | "关闭那一刻正在等的 question 对话框仍按取消"没有测试 | 说不出会坏的场景 | 同上 | host question smoke 加 rpc 用例：对话框弹出后关闭输入，结果是 `User cancelled the selection`、不算错误 |
