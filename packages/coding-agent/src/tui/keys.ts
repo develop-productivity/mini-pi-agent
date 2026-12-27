@@ -100,6 +100,11 @@ export class KeyParser {
         return this.buffer !== "";
     }
 
+    /** 缓冲里是一段还没收到结束标记的粘贴（调用方应该等久一点：粘贴的块之间可能隔几百毫秒）。 */
+    get inPaste(): boolean {
+        return this.buffer.startsWith(PASTE_START);
+    }
+
     /** 不再等后续字节：缓冲里剩下的按"已经完整"解析（单独的 ESC → Esc 键，没结束的粘贴 → 已收到的部分）。 */
     flush(): Key[] {
         const { keys } = parse(this.buffer, true);

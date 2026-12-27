@@ -26,6 +26,8 @@ import type { DiagnosticRouter } from "../diagnostics.ts";
 
 /** 单独的 ESC 等多久没有后续字节才算 Esc 键（方向键等序列的后续字节通常立刻就到）。 */
 const ESCAPE_TIMEOUT_MS = 30;
+/** 粘贴开始了但一直没收到结束标记时的兜底：超过这么久就按已收到的部分处理（换行不会变成回车）。 */
+const PASTE_TIMEOUT_MS = 2000;
 /** 对话框刚打开的这段时间不认 Enter（防止打字时的回车直接选中默认项）。 */
 const DIALOG_ARM_DELAY_MS = 300;
 
@@ -65,6 +67,8 @@ export function runTuiMode(
     /** 当前打开的对话框的收尾函数（取消时调用）；同一时间只开一个，后来的排队。 */
     let closeDialog: ((choice: string | undefined) => void) | undefined;
     let dialogQueue: Promise<unknown> = Promise.resolve();
+    /** 当前打开的选择列表（对话框打开时，打的字转给输入框，并要求先按 ↑↓ 才认回车）。 */
+    let currentList: SelectList | undefined;
 
     function updateStatus(): void {
         const state = exiting
@@ -87,6 +91,8 @@ export function runTuiMode(
         writeLine: (text) => {
             // renderer 用 writeLine("") 结束流式输出的那一行；这一行已经结束了（比如中止时已经换过行）就不再多出一个空行
             if (text === "" && !transcript.isOpen) return;
+            // 一条完整的行（诊断、提示）不能接在流式输出到一半的回复后面：先换行
+            if (text !== "" && transcript.isOpen) transcript.append("\n");
             transcript.append(`${text}\n`, paintFor(text));
             renderer.requestRender();
         },
@@ -113,11 +119,14 @@ export function runTuiMode(
                     resolve(undefined);
                     return;
                 }
-                const list = new SelectList(title, choices, { initialIndex, armDelayMs: DIALOG_ARM_DELAY_MS });
+                // 用户正在打字（输入框里有内容）：要先按 ↑↓ 才认回车，见 SelectList
+                const list = new SelectList(title, choices, { initialIndex, armDelayMs: DIALOG_ARM_DELAY_MS, requireMove: editor.text !== "" });
+                currentList = list;
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 const finish = (choice: string | undefined) => {
                     if (closeDialog !== finish) return; // 已经收尾过
                     closeDialog = undefined;
+                    currentList = undefined;
                     if (timer !== undefined) clearTimeout(timer);
                     options.signal.removeEventListener("abort", onAbort);
                     inputSlot.children = [editor];
@@ -222,10 +231,15 @@ export function runTuiMode(
         flushTimer = undefined;
         handleKeys(parser.feed(data));
         if (parser.hasPending) {
-            flushTimer = setTimeout(() => {
-                flushTimer = undefined;
-                handleKeys(parser.flush());
-            }, ESCAPE_TIMEOUT_MS);
+            // 粘贴没收完：一直等结束标记（块之间可能隔几百毫秒，比如 SSH），只用一个秒级的兜底；
+            // 其余（单独的 ESC、半截序列）等 30ms
+            flushTimer = setTimeout(
+                () => {
+                    flushTimer = undefined;
+                    handleKeys(parser.flush());
+                },
+                parser.inPaste ? PASTE_TIMEOUT_MS : ESCAPE_TIMEOUT_MS,
+            );
         }
     }
 
@@ -233,8 +247,15 @@ export function runTuiMode(
         for (const key of keys) {
             if (exiting) return;
             // 对话框打开时，按键都交给它（包括 Esc、Ctrl+C：取消对话框，不中止整个运行）
-            if (inputSlot.children[0] !== editor) {
-                inputSlot.children[0]!.handleInput?.(key);
+            if (currentList) {
+                if (key.name === "char" || key.name === "paste" || key.name === "backspace") {
+                    // 对话框打开时打的字不丢：存进（隐藏的）输入框，关掉对话框后还在；
+                    // 用户显然在打字、没在看对话框，之后的回车要先按 ↑↓ 才算
+                    editor.handleInput(key);
+                    currentList.requireMove = true;
+                } else {
+                    currentList.handleInput(key);
+                }
                 continue;
             }
             if (key.name === "escape") {

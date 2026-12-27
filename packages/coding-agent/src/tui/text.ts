@@ -99,27 +99,37 @@ export function wrapText(text: string, width: number): string[] {
     return lines;
 }
 
-/** 任何控制序列（CSI、OSC、APC 以及 ESC 加一个字符），用于清理外来文字。 */
-const ANY_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?/g;
+/**
+ * 任何控制序列，用于清理外来文字：CSI（ESC [ …）、OSC / DCS / APC 等字符串序列（ESC ] … BEL）、
+ * ESC 加一个 0x40–0x5f 的字符（其余 Fe 序列）。孤立的 ESC 只去掉它自己，不吞后面的正常字符。
+ */
+const ANY_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\])?/g;
+
+/** 文字末尾一段还没写完的控制序列（流式输出时一个序列可能被拆在两个 delta 里）。 */
+export const INCOMPLETE_ESCAPE_AT_END = /\x1b(?:\[[0-?]*[ -/]*|[\]_P^][^\x07\x1b]*)?$/;
 
 /**
  * 清理要显示的外来文字（模型回复、工具结果、诊断）：
  * - 去掉所有控制序列：工具输出里的颜色、清屏、光标移动会直接改动屏幕，打乱差分渲染；颜色由组件自己加
- * - \r\n 变成 \n；单独的 \r（进度条）去掉
- * - Tab 展开成空格（到下一个 8 列的位置）：终端里 Tab 的宽度取决于光标位置，渲染器算不出
+ * - \r\n 变成 \n；一行里有单独的 \r（进度条）时只留最后一个 \r 后面的内容，和终端里最后看到的一样
+ * - Tab 展开成空格（到下一个 8 列的位置）：终端里 Tab 的宽度取决于光标位置，渲染器算不出。
+ *   startColumn：第一行从第几列开始（流式输出时接在已有内容后面，Tab 要按整行的列数对齐）
  * - 其余控制字符去掉
  */
-export function sanitize(text: string): string {
+export function sanitize(text: string, startColumn = 0): string {
     const cleaned = text
         .replace(ANY_ESCAPE, "")
         .replace(/\r\n/g, "\n")
-        .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (char) => (char === "\t" ? char : ""));
+        .split("\n")
+        .map((line) => (line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line))
+        .join("\n")
+        .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     if (!cleaned.includes("\t")) return cleaned;
     return cleaned
         .split("\n")
-        .map((line) => {
+        .map((line, index) => {
             let out = "";
-            let column = 0;
+            let column = index === 0 ? startColumn : 0;
             for (const char of line) {
                 if (char === "\t") {
                     const spaces = 8 - (column % 8);

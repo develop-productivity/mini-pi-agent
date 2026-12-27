@@ -230,9 +230,13 @@ try {
             cwd: dir,
         });
         const vt = new VirtualTerminal(60, 20);
-        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt);
+        const streamDiagnostics = new DiagnosticRouter();
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt, streamDiagnostics);
         vt.input("hi\r");
         await waitFor(() => vt.screen().some((line) => line.startsWith("partial")), "流式输出", vt);
+        // 回复输出到一半时来了一条诊断：单独一行，不接在半截回复后面
+        streamDiagnostics.write("[mcp:x] server exited");
+        await waitFor(() => vt.screen().some((line) => line === "[mcp:x] server exited"), "诊断单独一行", vt);
         vt.input("\x1b");
         await waitFor(() => vt.text().includes("(已中止)"), "中止", vt);
         assert.ok(vt.screen().some((line) => line === "(已中止)"), `提示单独一行：\n${vt.text()}`);
@@ -269,11 +273,54 @@ try {
         const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt, diagnostics);
         diagnostics.write("[mcp:amap] server exited unexpectedly (code 1)");
         await waitFor(() => vt.text().includes("[mcp:amap] server exited unexpectedly"), "诊断出现在对话记录里", vt);
+        assert.ok(vt.screen().some((line) => line.startsWith("[mcp:amap]")), "诊断单独一行");
         assert.deepEqual(outside, []);
         vt.input("\x04");
         await within(done, 2000, "退出");
         diagnostics.write("after exit");
         assert.deepEqual(outside, ["after exit"], "退出后改回原来的去向");
+        await session.dispose();
+    }
+
+    {
+        // 粘贴被拆成两块、中间隔 100ms（比 ESC 的 30ms 长）：仍是一次粘贴，换行不会变成回车
+        const { session, vt, done } = await start([{ text: "ok" }]);
+        vt.input("\x1b[200~line1\nli");
+        await tick(100);
+        vt.input("ne2\x1b[201~");
+        await waitFor(() => vt.screen().some((line) => line === "› line1 line2"), "粘贴进输入框", vt);
+        assert.ok(!vt.text().includes("> line1"), "没有作为 prompt 发出");
+        vt.input("\x15\x04"); // Ctrl+U 清空，Ctrl+D 退出
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+
+    {
+        // 对话框在用户打字时弹出：打的字存进输入框，回车要先按 ↑↓ 才算（权限确认的第一项就是允许）
+        const { session, vt, done } = await start(
+            [{ text: "", toolCalls: [{ name: "echo", arguments: { text: "rm -rf build" } }] }, { text: "ok" }],
+            {
+                toolHooks: [
+                    {
+                        beforeToolCall: (call, ctx) =>
+                            createPermissionGate({ patterns: [/rm -rf/] }).beforeToolCall!({ ...call, toolName: "bash", args: { command: call.args.text } }, ctx),
+                    },
+                ],
+            },
+        );
+        vt.input("go\r");
+        await waitFor(() => vt.text().includes("Allow once"), "权限确认对话框", vt);
+        await tick(350);
+        vt.input("also check x\r"); // 用户没注意到对话框，继续打插话并回车
+        await tick(50);
+        assert.ok(vt.text().includes("Allow once"), "回车没有选中 Allow once");
+        assert.ok(vt.text().includes("先按 ↑↓"), "提示先按方向键");
+        vt.input("\x1b[B\x1b[B\r"); // 选到 Deny
+        await waitFor(() => vt.text().includes("✗"), "被拦截", vt);
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束", vt);
+        assert.ok(vt.screen().some((line) => line === "› also check x"), `打的字还在输入框里：\n${vt.text()}`);
+        vt.input("\x15\x04");
+        await within(done, 2000, "退出");
         await session.dispose();
     }
 

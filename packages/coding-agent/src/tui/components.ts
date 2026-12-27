@@ -4,7 +4,7 @@
  */
 import type { Component } from "./renderer.ts";
 import type { Key } from "./keys.ts";
-import { CURSOR_MARKER, sanitize, style, visibleWidth, wrapText } from "./text.ts";
+import { CURSOR_MARKER, INCOMPLETE_ESCAPE_AT_END, sanitize, style, visibleWidth, wrapText } from "./text.ts";
 
 /** 竖直排列子组件。children 可以随时替换（比如输入框和对话框互换）。 */
 export class Container implements Component {
@@ -43,6 +43,8 @@ export class Transcript implements Component {
     private readonly lines: { text: string; paint: (line: string) => string }[] = [];
     /** 最后一行是否还"开着"（上一次追加没有以 \n 结尾，下一次追加接在它后面）。 */
     private open = false;
+    /** 上一次追加末尾没写完的控制序列。 */
+    private pendingEscape = "";
     private cache = new Map<number, string[]>();
     private cacheWidth = 0;
 
@@ -51,7 +53,13 @@ export class Transcript implements Component {
      * 以 \n 结尾表示这一行结束（不新开空行）。paint 只对新开的行生效。
      */
     append(raw: string, paint: (line: string) => string = (line) => line): void {
-        const text = sanitize(raw); // 外来文字里的控制序列、Tab、\r 会打乱渲染
+        // 流式输出时一个控制序列可能被拆在两个 delta 里：末尾没写完的部分留到下一次，否则后半段会作为文字留下
+        let chunk = this.pendingEscape + raw;
+        const incomplete = INCOMPLETE_ESCAPE_AT_END.exec(chunk);
+        this.pendingEscape = incomplete ? incomplete[0] : "";
+        if (incomplete) chunk = chunk.slice(0, incomplete.index);
+        // 外来文字里的控制序列、Tab、\r 会打乱渲染；接在开着的行后面时，Tab 按整行的列数对齐
+        const text = sanitize(chunk, this.open ? visibleWidth(this.lines.at(-1)!.text) : 0);
         if (text === "") return;
         const parts = text.split("\n");
         parts.forEach((part, index) => {
@@ -194,36 +202,46 @@ export class Editor implements Component {
 /**
  * 选择列表：↑↓ 移动，Enter 确认，Esc 取消。用于 extension 的 confirm / select 对话框。
  *
- * 对话框会在用户打字时突然出现（比如运行中正在输入插话，模型发起了危险命令）：
- * 刚打开的 armDelayMs 毫秒内不认 Enter，避免本来要发送插话的回车直接选中了默认项（权限确认的第一项就是允许）。
+ * 对话框会在用户打字时突然出现（比如运行中正在输入插话，模型发起了危险命令），防误触有两层：
+ * - 刚打开的 armDelayMs 毫秒内不认 Enter；
+ * - requireMove：用户正在打字（打开前输入框里有内容，或者打开后又打了字）时，必须先按一次 ↑↓ 才认 Enter，
+ *   否则那个回车本来是要发送插话的，会直接选中默认项（权限确认的第一项就是允许）。
+ * 标题和选项来自模型（问题、命令），先 sanitize：控制序列既会打乱渲染，也能改写屏幕上显示的命令。
  */
 export class SelectList implements Component {
     private index: number;
     private readonly openedAt = Date.now();
     private readonly armDelayMs: number;
+    private readonly title: string;
+    private readonly choices: readonly string[];
+    /** 为 true 时要先按一次 ↑↓ 才认 Enter（见类的说明）。 */
+    requireMove: boolean;
+    private moved = false;
     /** 确认时传选中的项，取消时传 undefined。只调用一次。 */
     onDone: (choice: string | undefined) => void = () => {};
 
-    constructor(
-        private readonly title: string,
-        private readonly choices: readonly string[],
-        options: { initialIndex?: number; armDelayMs?: number } = {},
-    ) {
+    constructor(title: string, choices: readonly string[], options: { initialIndex?: number; armDelayMs?: number; requireMove?: boolean } = {}) {
+        this.title = sanitize(title);
+        this.choices = choices.map((choice) => sanitize(choice).replace(/\n/g, " "));
         this.index = Math.min(Math.max(0, options.initialIndex ?? 0), choices.length - 1);
         this.armDelayMs = options.armDelayMs ?? 0;
+        this.requireMove = options.requireMove ?? false;
     }
 
     handleInput(key: Key): void {
         switch (key.name) {
             case "up":
                 this.index = (this.index - 1 + this.choices.length) % this.choices.length;
+                this.moved = true;
                 break;
             case "down":
             case "tab":
                 this.index = (this.index + 1) % this.choices.length;
+                this.moved = true;
                 break;
             case "enter":
                 if (Date.now() - this.openedAt < this.armDelayMs) break; // 刚打开：这个回车多半是打字时顺手按的
+                if (this.requireMove && !this.moved) break; // 用户在打字：先用 ↑↓ 选一次才算
                 this.onDone(this.choices[this.index]);
                 break;
             case "escape":
@@ -240,7 +258,8 @@ export class SelectList implements Component {
             const wrapped = wrapText(`${selected ? "❯ " : "  "}${choice}`, width);
             lines.push(...wrapped.map((line) => (selected ? style.cyan(line) : line)));
         });
-        lines.push(...wrapText("↑↓ 选择 · 回车确认 · Esc 取消", width).map(style.dim));
+        const hint = this.requireMove && !this.moved ? "先按 ↑↓ 选择，再回车确认 · Esc 取消 · 打的字已存进输入框" : "↑↓ 选择 · 回车确认 · Esc 取消";
+        lines.push(...wrapText(hint, width).map(this.requireMove && !this.moved ? style.yellow : style.dim));
         return lines;
     }
 }

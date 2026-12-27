@@ -30,7 +30,9 @@ assert.deepEqual(wrapText("⚠️⚠️", 3), ["⚠️", "⚠️"], "带 VS16 �
 assert.equal(sanitize("a\tb"), "a       b");
 assert.equal(sanitize("中\tb"), "中      b", "Tab 展开按显示宽度算");
 assert.equal(sanitize("x\r\ny"), "x\ny");
-assert.equal(sanitize("10%\r20%"), "10%20%");
+assert.equal(sanitize("10%\r20%\r30%"), "30%", "进度条：只留最后一个 \\r 后面的内容");
+assert.equal(sanitize("\x1b中文"), "中文", "孤立的 ESC 不吞后面的字符");
+assert.equal(sanitize("\tb", 3), "     b", "startColumn：Tab 按整行的列数对齐");
 assert.equal(sanitize("\x1b[31mred\x1b[0m\x1b[2J\x1b]0;title\x07ok\x07"), "redok");
 assert.equal(sanitize("中文 ✅\n"), "中文 ✅\n", "普通文字不变");
 assert.equal(truncateToWidth("abc", 10), "abc");
@@ -226,6 +228,12 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     const dirty = new Transcript();
     dirty.append("a\tb \x1b[2Jc\r\n");
     assert.deepEqual(dirty.render(40), ["a       b c"]);
+    // 流式输出：Tab 接在行中间时按整行对齐；控制序列被拆在两个 delta 里也能去掉
+    const streaming = new Transcript();
+    streaming.append("abc");
+    streaming.append("\td\x1b[3");
+    streaming.append("1me\n");
+    assert.deepEqual(streaming.render(40), ["abc     de"]);
 }
 
 {
@@ -299,6 +307,25 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     assert.equal(result, "not called", "刚打开时的 Enter 被忽略");
     list.handleInput({ name: "escape" });
     assert.equal(result, undefined, "Esc 不受影响");
+
+    // requireMove：用户在打字时，必须先按 ↑↓ 才认 Enter；提示变成"先按 ↑↓"
+    const typing = new SelectList("Allow?", ["Allow once", "Deny"], { requireMove: true });
+    let picked: string | undefined = "not called";
+    typing.onDone = (choice) => {
+        picked = choice;
+    };
+    assert.ok(typing.render(60).some((line) => line.includes("先按 ↑↓")));
+    typing.handleInput({ name: "enter" });
+    assert.equal(picked, "not called", "没按方向键：Enter 不算");
+    typing.handleInput({ name: "down" });
+    typing.handleInput({ name: "enter" });
+    assert.equal(picked, "Deny");
+
+    // 标题和选项来自模型：控制序列、Tab 被清理（否则能改写屏幕上显示的命令）
+    const evil = new SelectList("run \x1b[2Krm -rf /\tnow", ["a\x1b[31mb", "c\nd"]);
+    const text = evil.render(80).join("\n");
+    assert.ok(!text.includes("\x1b[2K") && !text.includes("\t"));
+    assert.ok(text.includes("run rm -rf /    now") && text.includes("ab") && text.includes("c d"));
 }
 
 {
