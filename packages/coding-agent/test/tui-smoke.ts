@@ -234,6 +234,25 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     assert.deepEqual(vt.screen().slice(0, 3), ["a", "b", "c"]);
 }
 
+{
+    // requestRenderThrottled：距上一帧不到 ms 毫秒的请求合并，到时间再画一次（流式输出限制帧率）
+    const vt = new VirtualTerminal(20, 5);
+    const content = new Lines(["a"]);
+    const renderer = new Renderer(vt, content);
+    renderer.render();
+    const before = vt.writes.length;
+    for (let i = 0; i < 10; i++) {
+        content.lines = ["a", `b${i}`];
+        renderer.requestRenderThrottled(60);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(vt.writes.length, before, "60ms 内不画");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(vt.writes.length, before + 1, "到时间只画一次");
+    assert.deepEqual(vt.screen().slice(0, 2), ["a", "b9"], "画的是最新的内容");
+    renderer.stop();
+}
+
 // ---- 组件 ----
 
 {

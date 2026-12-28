@@ -27,6 +27,8 @@ import type { DiagnosticRouter } from "../diagnostics.ts";
 
 /** 单独的 ESC 等多久没有后续字节才算 Esc 键（方向键等序列的后续字节通常立刻就到）。 */
 const ESCAPE_TIMEOUT_MS = 30;
+/** 流式输出时两帧之间至少隔多久（约 20 帧/秒）。 */
+const STREAM_FRAME_MS = 50;
 /** 粘贴开始了但一直没收到结束标记时的兜底：超过这么久就按已收到的部分处理（换行不会变成回车）。 */
 const PASTE_TIMEOUT_MS = 2000;
 /** 对话框打开时归它处理的按键；其余（打字、编辑键）交给输入框。 */
@@ -111,7 +113,7 @@ export function runTuiMode(
             transcript.addBlock(reply);
         } else if (event.type === "message_update" && event.message.role === "assistant" && event.delta) {
             reply?.append(event.delta);
-            renderer.requestRender();
+            renderer.requestRenderThrottled(STREAM_FRAME_MS); // 流式输出限制帧率，按键仍立即响应
         } else if (event.type === "message_end" && event.message.role === "assistant") {
             reply = undefined;
         }

@@ -128,12 +128,29 @@ function renderBlock(token: Token, width: number): string[] {
     }
 }
 
+/** 还在输出的代码块超过这么多字符就先不高亮（每帧重新高亮几十 KB 的代码要几十毫秒）。 */
+const STREAMING_HIGHLIGHT_LIMIT = 8192;
+
+/** 围栏代码块还没写到结束的 ```（流式输出中）。缩进式代码块没有围栏，算写完了。 */
+function isUnclosedFence(token: Tokens.Code): boolean {
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw);
+    if (!fence) return false;
+    const lines = token.raw.trimEnd().split("\n");
+    if (lines.length < 2) return true; // 只有开头一行
+    const last = lines.at(-1)!.trim();
+    return !(last.startsWith(fence[1]![0]!.repeat(fence[1]!.length)) && /^(`+|~+)$/.test(last));
+}
+
 function renderCode(token: Tokens.Code, width: number): string[] {
     const lang = token.lang?.trim().split(/\s+/)[0] ?? "";
     const label = lang ? `─ ${lang} ` : "";
     // 极窄终端时语言名可能比宽度还长：截断
     const top = style.dim(truncateToWidth(`${label}${"─".repeat(Math.max(0, width - visibleWidth(label)))}`, width));
-    const code = highlightCode(expandTabs(token.text), lang || undefined);
+    const text = expandTabs(token.text);
+    // 还在输出的代码块（没有结束的 ```）每来一段文字都会变，缓存不起作用：
+    // 没写语言时先不高亮（自动识别很慢），很长时也先不高亮，写完再上色
+    const streaming = isUnclosedFence(token);
+    const code = streaming && (!lang || text.length > STREAMING_HIGHLIGHT_LIMIT) ? text : highlightCode(text, lang || undefined);
     // 代码按字符断行（保留颜色和所有空格），每行前面空两格
     const body = withPrefix(width, "  ", "  ", (inner) => wrapAnsi(code, inner, "char"));
     return [top, ...body, style.dim("─".repeat(width))];

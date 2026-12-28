@@ -101,20 +101,46 @@ function htmlToAnsi(html: string): string {
     return out;
 }
 
+/** 高亮结果缓存（代码 + 语言 → 结果）：流式输出时每帧都会重新渲染整条消息，已经写完的代码块不必重算。 */
+const cache = new Map<string, string>();
+const CACHE_LIMIT = 64;
+/** 自动识别语言只看前这么多字符：highlightAuto 要把每种语言都跑一遍，整段很长时太慢。 */
+const AUTO_DETECT_LIMIT = 4096;
+
+/** 统计（测试检查缓存是否生效）。 */
+export const highlightStats = { computed: 0 };
+
 /**
  * 高亮一段代码，返回带颜色的文字（行之间用 \n）。
- * 指定了认识的语言就按它高亮；没指定或不认识就在已引入的语言里自动识别，把握不大（relevance < 3）时不上色。
- * highlight.js 出错时原样返回。
+ * 指定了认识的语言就按它高亮；没指定或不认识就在已引入的语言里自动识别（只看前 4KB），
+ * 把握不大（relevance < 3）时不上色。highlight.js 出错时原样返回。结果按"代码 + 语言"缓存。
  */
 export function highlightCode(code: string, lang?: string): string {
+    const key = `${lang ?? ""}\0${code}`;
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+        // 最近用过的挪到最后（Map 按插入顺序遍历，最前面的是最久没用的）
+        cache.delete(key);
+        cache.set(key, cached);
+        return cached;
+    }
+    const result = computeHighlight(code, lang);
+    highlightStats.computed++;
+    cache.set(key, result);
+    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+    return result;
+}
+
+function computeHighlight(code: string, lang?: string): string {
     try {
-        const language = lang?.trim().split(/\s+/)[0]?.toLowerCase();
-        if (language && hljs.getLanguage(language)) {
-            return htmlToAnsi(hljs.highlight(code, { language, ignoreIllegals: true }).value);
+        let language = lang?.trim().split(/\s+/)[0]?.toLowerCase();
+        if (!language || !hljs.getLanguage(language)) {
+            const auto = hljs.highlightAuto(code.slice(0, AUTO_DETECT_LIMIT));
+            // 普通文字的 relevance 通常是 1～2，短代码片段 3 左右；认错语言只是颜色不太对，比不上色好
+            if (auto.relevance < 3 || !auto.language) return code;
+            language = auto.language;
         }
-        const auto = hljs.highlightAuto(code);
-        // 普通文字的 relevance 通常是 1～2，短代码片段 3 左右；认错语言只是颜色不太对，比不上色好
-        return auto.relevance >= 3 ? htmlToAnsi(auto.value) : code;
+        return htmlToAnsi(hljs.highlight(code, { language, ignoreIllegals: true }).value);
     } catch {
         return code;
     }

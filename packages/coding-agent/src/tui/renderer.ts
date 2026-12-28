@@ -43,6 +43,8 @@ export class Renderer {
     /** 上一帧的光标位置（undefined 表示隐藏）：内容和光标都没变时什么都不写。 */
     private previousCursor: string | undefined;
     private renderScheduled = false;
+    private throttleTimer: ReturnType<typeof setTimeout> | undefined;
+    private lastRenderAt = 0;
     private stopped = false;
     /** 统计用（测试检查"只改一行时不整体重画"）。 */
     fullRedraws = 0;
@@ -62,9 +64,27 @@ export class Renderer {
         });
     }
 
+    /**
+     * 节流的重画请求：距离上一帧不到 ms 毫秒就等到那时再画（流式输出时 delta 来得很勤，
+     * 每帧都要重新渲染整条消息；限制帧率让事件循环有空处理按键）。按键等交互仍用 requestRender，立即响应。
+     */
+    requestRenderThrottled(ms: number): void {
+        if (this.stopped || this.renderScheduled || this.throttleTimer) return;
+        const wait = this.lastRenderAt + ms - Date.now();
+        if (wait <= 0) {
+            this.requestRender();
+            return;
+        }
+        this.throttleTimer = setTimeout(() => {
+            this.throttleTimer = undefined;
+            this.requestRender();
+        }, wait);
+    }
+
     /** 立即渲染一帧。 */
     render(): void {
         if (this.stopped) return;
+        this.lastRenderAt = Date.now();
         const width = this.terminal.columns;
         const rows = this.terminal.rows;
         const { lines, cursor } = this.prepareFrame(width);
@@ -86,6 +106,7 @@ export class Renderer {
     stop(): void {
         if (this.stopped) return;
         this.stopped = true;
+        if (this.throttleTimer) clearTimeout(this.throttleTimer);
         const last = Math.max(0, this.previousLines.length - 1);
         this.terminal.write(`${down(last - this.cursorRow)}\r\n${SHOW_CURSOR}`);
     }

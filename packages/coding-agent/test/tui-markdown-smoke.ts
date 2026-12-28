@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { stylesOpenAfter, wrapAnsi } from "../src/tui/ansi-wrap.ts";
 import { Transcript } from "../src/tui/components.ts";
-import { highlightCode } from "../src/tui/highlight.ts";
+import { highlightCode, highlightStats } from "../src/tui/highlight.ts";
 import { Markdown, renderMarkdown } from "../src/tui/markdown.ts";
 import { style, visibleWidth } from "../src/tui/text.ts";
 import { Renderer } from "../src/tui/renderer.ts";
@@ -158,6 +158,41 @@ const sample = [
     reply.append("# Answer\n\nuse `x`");
     transcript.append("→ tool\n");
     assert.deepEqual(transcript.render(20).map(plain), ["> question", "Answer", "══════", "", "use x", "→ tool"]);
+}
+
+{
+    // 流式输出长代码块的性能：已写完的代码块高亮结果有缓存；还在输出、没写语言或很长的代码块先不高亮
+    const big = Array.from({ length: 400 }, (_, i) => `const value${i} = compute(${i}, "text") + other; // line ${i}`).join("\n");
+    // 已写完的代码块：之后回复继续流式输出，代码块不再重新高亮
+    const before = highlightStats.computed;
+    const finished = new Markdown(`\`\`\`ts\n${big}\n\`\`\`\n\nAfter`);
+    for (let i = 0; i < 20; i++) {
+        finished.append(" more");
+        finished.render(80);
+    }
+    assert.equal(highlightStats.computed - before, 1, "写完的代码块只高亮一次");
+    // 还在输出、没写语言的代码块：不高亮（自动识别要把每种语言都跑一遍）
+    const streaming = new Markdown(`\`\`\`\n${big}`);
+    const start = Date.now();
+    const computedBefore = highlightStats.computed;
+    for (let i = 0; i < 20; i++) {
+        streaming.append(`\nextra(${i});`);
+        streaming.render(80);
+    }
+    assert.equal(highlightStats.computed, computedBefore, "还在输出、没写语言：不高亮");
+    assert.ok(Date.now() - start < 1500, `20 帧应该很快，实际 ${Date.now() - start}ms`);
+    // 写完之后（出现结束的 \`\`\`）才高亮
+    streaming.append("\n```");
+    const done = streaming.render(80);
+    assert.ok(done.filter((line) => line.startsWith("  ")).some((line) => line.includes("\x1b[")), "写完后上色");
+    // 还在输出、写了语言但很长（> 8KB）：先不高亮；短的照常高亮
+    const longTs = new Markdown(`\`\`\`ts\n${big}`);
+    assert.ok(!longTs.render(80).slice(1).some((line) => line.includes("\x1b[35m")), "很长的流式代码块先不上色");
+    assert.ok(new Markdown("```ts\nconst a = 1;").render(80).some((line) => line.includes("\x1b[35mconst")), "短的流式代码块照常上色");
+    // 围栏判断：四个反引号开头的代码块，三个反引号不算结束
+    const body = (lines: string[]) => lines.filter((line) => line.startsWith("  ")); // 代码内容（上下分隔线是灰色的，本身带颜色码）
+    assert.ok(!body(new Markdown("````\ndef f(x):\n    return x\n```").render(80)).some((line) => line.includes("\x1b[")), "```` 开头、``` 不算结束：仍在输出、没写语言，不上色");
+    assert.ok(body(new Markdown("````\ndef f(x):\n    return x\n````").render(80)).some((line) => line.includes("\x1b[")), "```` 结束后自动识别上色");
 }
 
 {
