@@ -129,7 +129,10 @@ export function sanitize(text: string, startColumn = 0, tabs: "expand" | "keep" 
     return tabs === "keep" ? cleaned : expandTabs(cleaned, startColumn);
 }
 
-/** Tab 展开成空格（到下一个 8 列的位置）。startColumn：第一行从第几列开始。 */
+/**
+ * Tab 展开成空格（到下一个 8 列的位置）。startColumn：第一行从第几列开始。
+ * 文字里可以带颜色码（按 0 列算），所以 Markdown 可以先拼好整行带颜色的文字，再按整行的列数展开。
+ */
 export function expandTabs(text: string, startColumn = 0): string {
     if (!text.includes("\t")) return text;
     return text
@@ -137,14 +140,14 @@ export function expandTabs(text: string, startColumn = 0): string {
         .map((line, index) => {
             let out = "";
             let column = index === 0 ? startColumn : 0;
-            for (const char of line) {
-                if (char === "\t") {
+            for (const token of tokens(line)) {
+                if (token.text === "\t") {
                     const spaces = 8 - (column % 8);
                     out += " ".repeat(spaces);
                     column += spaces;
                 } else {
-                    out += char;
-                    column += charWidth(char);
+                    out += token.text;
+                    column += token.width;
                 }
             }
             return out;

@@ -132,6 +132,9 @@ const sample = [
     assert.equal(renderMarkdown("   \n", 40).length, 0);
     // 外来的控制序列先清理
     assert.deepEqual(renderMarkdown("a\x1b[2Jb", 40).map(plain), ["ab"]);
+    // 行内的 Tab 按整行的列数展开（"**a**" 之后已经有 1 列）；图片说明里的 Tab 也展开
+    assert.deepEqual(renderMarkdown("**a**\tb", 40).map(plain), ["a       b"]);
+    assert.deepEqual(renderMarkdown("![i\tm](u)", 40).map(plain), ["[图片: i        m]"], "\"[图片: i\" 占 8 列，Tab 展开到第 16 列");
     // Tab 缩进的嵌套列表：Tab 留给 marked 解析（它按 4 列理解），解析完再展开
     assert.deepEqual(renderMarkdown("- a\n\t- b\n\t- c", 40).map(plain), ["• a", "  • b", "  • c"]);
     // 代码里的 Tab 展开、按字符断：缩进不丢
@@ -185,12 +188,18 @@ const sample = [
     streaming.append("\n```");
     const done = streaming.render(80);
     assert.ok(done.filter((line) => line.startsWith("  ")).some((line) => line.includes("\x1b[")), "写完后上色");
-    // 还在输出、写了语言但很长（> 8KB）：先不高亮；短的照常高亮
-    const longTs = new Markdown(`\`\`\`ts\n${big}`);
-    assert.ok(!longTs.render(80).slice(1).some((line) => line.includes("\x1b[35m")), "很长的流式代码块先不上色");
+    // 还在输出、写了语言但很长（> 8KB）：只高亮前 8KB 里完整的行，后面先不上色（不会整块颜色突然消失）
+    const longLines = new Markdown(`\`\`\`ts\n${big}`).render(200).filter((line) => line.startsWith("  "));
+    assert.ok(longLines[0]!.includes("\x1b[35mconst"), "开头照常上色");
+    assert.ok(!longLines.at(-1)!.includes("\x1b[35m"), "超过 8KB 的部分先不上色");
     assert.ok(new Markdown("```ts\nconst a = 1;").render(80).some((line) => line.includes("\x1b[35mconst")), "短的流式代码块照常上色");
     // 围栏判断：四个反引号开头的代码块，三个反引号不算结束
     const body = (lines: string[]) => lines.filter((line) => line.startsWith("  ")); // 代码内容（上下分隔线是灰色的，本身带颜色码）
+    // 模型忘了写结束的 ```：回复结束（finish）后按写完处理，照常上色
+    const unclosed = new Markdown("```\ndef f(x):\n    return x");
+    assert.ok(!body(unclosed.render(80)).some((line) => line.includes("\x1b[")), "回复还没结束：没写语言的流式代码块不上色");
+    unclosed.finish();
+    assert.ok(body(unclosed.render(80)).some((line) => line.includes("\x1b[")), "回复结束后照常上色");
     assert.ok(!body(new Markdown("````\ndef f(x):\n    return x\n```").render(80)).some((line) => line.includes("\x1b[")), "```` 开头、``` 不算结束：仍在输出、没写语言，不上色");
     assert.ok(body(new Markdown("````\ndef f(x):\n    return x\n````").render(80)).some((line) => line.includes("\x1b[")), "```` 结束后自动识别上色");
 }

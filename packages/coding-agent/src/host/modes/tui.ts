@@ -115,7 +115,9 @@ export function runTuiMode(
             reply?.append(event.delta);
             renderer.requestRenderThrottled(STREAM_FRAME_MS); // 流式输出限制帧率，按键仍立即响应
         } else if (event.type === "message_end" && event.message.role === "assistant") {
+            reply?.finish(); // 回复结束：模型忘了写结束的 ``` 时，那块代码也要上色
             reply = undefined;
+            renderer.requestRender();
         }
     });
     const restoreDiagnostics = diagnostics?.route((message) => ui.writeLine(message));

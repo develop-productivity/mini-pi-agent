@@ -241,13 +241,15 @@ for (const [columns, rows, initialSeed, shellLines] of [[16, 6, 42, 0], [8, 2, 7
     const renderer = new Renderer(vt, content);
     renderer.render();
     const before = vt.writes.length;
+    // 间隔设得比较长（300ms），机器繁忙时 setTimeout 晚几十毫秒也不影响结论
     for (let i = 0; i < 10; i++) {
         content.lines = ["a", `b${i}`];
-        renderer.requestRenderThrottled(60);
+        renderer.requestRenderThrottled(300);
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(vt.writes.length, before, "60ms 内不画");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(vt.writes.length, before, "间隔内不画");
+    for (let i = 0; i < 100 && vt.writes.length === before; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(vt.writes.length, before + 1, "到时间只画一次");
     assert.deepEqual(vt.screen().slice(0, 2), ["a", "b9"], "画的是最新的内容");
     renderer.stop();

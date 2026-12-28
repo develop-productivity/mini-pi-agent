@@ -21,6 +21,14 @@ const BLUE = (text: string) => `\x1b[34m${text}\x1b[39m`;
 export class Markdown implements Component {
     private text = "";
     private cache?: { text: string; width: number; lines: string[] };
+    /** 消息写完了（回复结束）：没闭合的代码块也按写完处理（见 renderMarkdown 的 finished）。 */
+    private finished = false;
+
+    /** 标记消息写完：之后的渲染把没闭合的代码块当成写完的（正常高亮）。 */
+    finish(): void {
+        this.finished = true;
+        this.cache = undefined;
+    }
 
     constructor(text = "") {
         this.text = text;
@@ -40,24 +48,33 @@ export class Markdown implements Component {
 
     render(width: number): string[] {
         if (this.cache && this.cache.text === this.text && this.cache.width === width) return this.cache.lines;
-        const lines = renderMarkdown(this.text, width);
+        const lines = renderMarkdown(this.text, width, { finished: this.finished });
         this.cache = { text: this.text, width, lines };
         return lines;
     }
 }
 
 /** 把一段 Markdown 渲染成行（纯函数，测试直接用）。解析出错时按纯文字显示。 */
-export function renderMarkdown(source: string, width: number): string[] {
+export function renderMarkdown(source: string, width: number, options: { finished?: boolean } = {}): string[] {
     // 先去掉外来的控制序列（颜色由这里自己加）；Tab 留给 marked（它按 4 列理解缩进），解析完再展开
     const text = sanitize(source, 0, "keep");
     if (text.trim() === "") return [];
     try {
         const tokens = marked.lexer(text, { gfm: true });
+        messageFinished = options.finished ?? false;
         return tidy(renderBlocks(tokens, Math.max(1, width)));
     } catch {
         return wrapText(text, width);
+    } finally {
+        messageFinished = false;
     }
 }
+
+/**
+ * 正在渲染的消息是否已经写完（回复结束）。写完时没闭合的代码块（模型忘了写结束的 ```）也按写完处理、正常高亮。
+ * 渲染是同步的，用一个模块级变量传下去，不用给每个渲染函数加参数。
+ */
+let messageFinished = false;
 
 /** 去掉开头和末尾的空行，连续的空行合成一个。 */
 function tidy(lines: string[]): string[] {
@@ -87,17 +104,17 @@ function renderBlock(token: Token, width: number): string[] {
     switch (token.type) {
         case "heading": {
             const heading = token as Tokens.Heading;
-            const text = style.bold(style.cyan(renderInline(heading.tokens)));
+            const text = style.bold(style.cyan(inline(heading.tokens)));
             const lines = wrapAnsi(text, width);
             if (heading.depth === 1) lines.push(style.dim("═".repeat(Math.min(width, Math.max(...lines.map(visibleWidth))))));
             return [...lines, ""];
         }
         case "paragraph":
-            return [...wrapAnsi(renderInline((token as Tokens.Paragraph).tokens), width), ""];
+            return [...wrapAnsi(inline((token as Tokens.Paragraph).tokens), width), ""];
         case "text": {
             // 紧凑列表里的项：块级的 text token，可能带行内 token
             const text = token as Tokens.Text;
-            return wrapAnsi(text.tokens ? renderInline(text.tokens) : text.text, width);
+            return wrapAnsi(text.tokens ? inline(text.tokens) : expandTabs(text.text), width);
         }
         case "code":
             return [...renderCode(token as Tokens.Code, width), ""];
@@ -141,16 +158,28 @@ function isUnclosedFence(token: Tokens.Code): boolean {
     return !(last.startsWith(fence[1]![0]!.repeat(fence[1]!.length)) && /^(`+|~+)$/.test(last));
 }
 
+/**
+ * 还在输出的代码块（没有结束的 ```）：每来一段文字都会变，整块高亮的缓存不起作用。
+ * - 没写语言：先不高亮（自动识别要把每种语言都跑一遍，很慢），写完再上色
+ * - 写了语言、不长：每帧高亮（结果不进缓存，免得把写完的代码块挤出去）
+ * - 写了语言、超过 8KB：只高亮前面完整的若干行（不超过 8KB，这部分不再变化，可以缓存），后面的先不上色；
+ *   不会出现"颜色突然全部消失"的闪变，写完后再整体上色
+ */
+function highlightStreaming(text: string, lang: string): string {
+    if (!lang) return text;
+    if (text.length <= STREAMING_HIGHLIGHT_LIMIT) return highlightCode(text, lang, { cache: false });
+    const cut = text.lastIndexOf("\n", STREAMING_HIGHLIGHT_LIMIT);
+    if (cut <= 0) return text;
+    return highlightCode(text.slice(0, cut), lang) + text.slice(cut);
+}
+
 function renderCode(token: Tokens.Code, width: number): string[] {
     const lang = token.lang?.trim().split(/\s+/)[0] ?? "";
     const label = lang ? `─ ${lang} ` : "";
     // 极窄终端时语言名可能比宽度还长：截断
     const top = style.dim(truncateToWidth(`${label}${"─".repeat(Math.max(0, width - visibleWidth(label)))}`, width));
     const text = expandTabs(token.text);
-    // 还在输出的代码块（没有结束的 ```）每来一段文字都会变，缓存不起作用：
-    // 没写语言时先不高亮（自动识别很慢），很长时也先不高亮，写完再上色
-    const streaming = isUnclosedFence(token);
-    const code = streaming && (!lang || text.length > STREAMING_HIGHLIGHT_LIMIT) ? text : highlightCode(text, lang || undefined);
+    const code = isUnclosedFence(token) && !messageFinished ? highlightStreaming(text, lang) : highlightCode(text, lang || undefined);
     // 代码按字符断行（保留颜色和所有空格），每行前面空两格
     const body = withPrefix(width, "  ", "  ", (inner) => wrapAnsi(code, inner, "char"));
     return [top, ...body, style.dim("─".repeat(width))];
@@ -176,8 +205,8 @@ function renderList(list: Tokens.List, width: number): string[] {
 }
 
 function renderTable(table: Tokens.Table, width: number): string[] {
-    const header = table.header.map((cell) => renderInline(cell.tokens));
-    const rows = table.rows.map((row) => row.map((cell) => renderInline(cell.tokens)));
+    const header = table.header.map((cell) => inline(cell.tokens));
+    const rows = table.rows.map((row) => row.map((cell) => inline(cell.tokens)));
     const columns = header.length;
     const widths = header.map((cell, c) => Math.max(visibleWidth(cell), ...rows.map((row) => visibleWidth(row[c] ?? ""))));
     const total = widths.reduce((sum, w) => sum + w, 0) + 3 * (columns - 1);
@@ -205,7 +234,15 @@ function renderTable(table: Tokens.Table, width: number): string[] {
     return lines;
 }
 
-/** 行内 token → 带颜色的一段文字（还没折行）。 */
+/**
+ * 一整段行内内容（段落、标题、表格单元格）：拼好之后再按整行的列数展开 Tab
+ * （在各个 token 里分别展开会从 token 开头算列数，比如 **a**\tb 会多出一列）。
+ */
+function inline(tokens: Token[] | undefined): string {
+    return expandTabs(renderInline(tokens));
+}
+
+/** 行内 token → 带颜色的一段文字（还没折行，Tab 还没展开）。 */
 function renderInline(tokens: Token[] | undefined): string {
     if (!tokens) return "";
     return tokens.map(renderInlineToken).join("");
@@ -216,7 +253,7 @@ function renderInlineToken(token: Token): string {
         case "text": {
             const text = token as Tokens.Text;
             // 段落里的软换行（单个 \n）按空格显示
-            return text.tokens ? renderInline(text.tokens) : expandTabs(text.text.replace(/\n/g, " "));
+            return text.tokens ? renderInline(text.tokens) : text.text.replace(/\n/g, " ");
         }
         case "escape":
             return (token as Tokens.Escape).text;
@@ -227,7 +264,7 @@ function renderInlineToken(token: Token): string {
         case "del":
             return STRIKE(renderInline((token as Tokens.Del).tokens));
         case "codespan":
-            return style.yellow(expandTabs((token as Tokens.Codespan).text));
+            return style.yellow((token as Tokens.Codespan).text);
         case "link": {
             const link = token as Tokens.Link;
             // 脚注引用（[^1]）：marked 不支持脚注，会当成引用式链接。原样显示文字
@@ -244,8 +281,8 @@ function renderInlineToken(token: Token): string {
         case "br":
             return "\n";
         case "html":
-            return style.dim(expandTabs((token as Tokens.HTML).text));
+            return style.dim((token as Tokens.HTML).text);
         default:
-            return "raw" in token && typeof token.raw === "string" ? expandTabs(token.raw) : "";
+            return "raw" in token && typeof token.raw === "string" ? token.raw : "";
     }
 }

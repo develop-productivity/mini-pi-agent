@@ -115,7 +115,12 @@ export const highlightStats = { computed: 0 };
  * 指定了认识的语言就按它高亮；没指定或不认识就在已引入的语言里自动识别（只看前 4KB），
  * 把握不大（relevance < 3）时不上色。highlight.js 出错时原样返回。结果按"代码 + 语言"缓存。
  */
-export function highlightCode(code: string, lang?: string): string {
+export function highlightCode(code: string, lang?: string, options: { cache?: boolean } = {}): string {
+    // 流式输出中的代码块每帧都在变：结果不进缓存，免得把写完的代码块挤出去
+    if (options.cache === false) {
+        highlightStats.computed++;
+        return computeHighlight(code, lang);
+    }
     const key = `${lang ?? ""}\0${code}`;
     const cached = cache.get(key);
     if (cached !== undefined) {
