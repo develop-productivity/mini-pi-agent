@@ -11,7 +11,7 @@ import { marked, type Token, type Tokens } from "marked";
 import type { Component } from "./renderer.ts";
 import { wrapAnsi } from "./ansi-wrap.ts";
 import { highlightCode } from "./highlight.ts";
-import { sanitize, style, truncateToWidth, visibleWidth, wrapText } from "./text.ts";
+import { expandTabs, sanitize, style, truncateToWidth, visibleWidth, wrapText } from "./text.ts";
 
 const ITALIC = (text: string) => `\x1b[3m${text}\x1b[23m`;
 const STRIKE = (text: string) => `\x1b[9m${text}\x1b[29m`;
@@ -48,7 +48,8 @@ export class Markdown implements Component {
 
 /** 把一段 Markdown 渲染成行（纯函数，测试直接用）。解析出错时按纯文字显示。 */
 export function renderMarkdown(source: string, width: number): string[] {
-    const text = sanitize(source); // 先去掉外来的控制序列（颜色由这里自己加）
+    // 先去掉外来的控制序列（颜色由这里自己加）；Tab 留给 marked（它按 4 列理解缩进），解析完再展开
+    const text = sanitize(source, 0, "keep");
     if (text.trim() === "") return [];
     try {
         const tokens = marked.lexer(text, { gfm: true });
@@ -114,10 +115,16 @@ function renderBlock(token: Token, width: number): string[] {
         case "space":
             return [""];
         case "html":
-            return [...wrapText((token as Tokens.HTML).text.trimEnd(), width).map(style.dim), ""];
+            return [...wrapText(expandTabs((token as Tokens.HTML).text.trimEnd()), width).map(style.dim), ""];
+        case "def": {
+            // 引用式链接的定义（[r]: http://x）：链接本身已经显示了网址，定义不再显示。
+            // 脚注（[^1]: note）marked 不支持，也被解析成定义：原样显示文字（设计：脚注不处理）
+            const def = token as Tokens.Def;
+            return def.tag.startsWith("^") ? [...wrapText(expandTabs(def.raw.trim()), width), ""] : [];
+        }
         default:
             // 不认识的块（脚注定义等）：有原文就原样显示
-            return "raw" in token && typeof token.raw === "string" && token.raw.trim() ? [...wrapText(token.raw.trimEnd(), width), ""] : [];
+            return "raw" in token && typeof token.raw === "string" && token.raw.trim() ? [...wrapText(expandTabs(token.raw.trimEnd()), width), ""] : [];
     }
 }
 
@@ -126,9 +133,9 @@ function renderCode(token: Tokens.Code, width: number): string[] {
     const label = lang ? `─ ${lang} ` : "";
     // 极窄终端时语言名可能比宽度还长：截断
     const top = style.dim(truncateToWidth(`${label}${"─".repeat(Math.max(0, width - visibleWidth(label)))}`, width));
-    const code = highlightCode(token.text, lang || undefined);
-    // 代码按字符宽度折行（保留颜色），每行前面空两格
-    const body = withPrefix(width, "  ", "  ", (inner) => wrapAnsi(code, inner));
+    const code = highlightCode(expandTabs(token.text), lang || undefined);
+    // 代码按字符断行（保留颜色和所有空格），每行前面空两格
+    const body = withPrefix(width, "  ", "  ", (inner) => wrapAnsi(code, inner, "char"));
     return [top, ...body, style.dim("─".repeat(width))];
 }
 
@@ -192,7 +199,7 @@ function renderInlineToken(token: Token): string {
         case "text": {
             const text = token as Tokens.Text;
             // 段落里的软换行（单个 \n）按空格显示
-            return text.tokens ? renderInline(text.tokens) : text.text.replace(/\n/g, " ");
+            return text.tokens ? renderInline(text.tokens) : expandTabs(text.text.replace(/\n/g, " "));
         }
         case "escape":
             return (token as Tokens.Escape).text;
@@ -203,9 +210,11 @@ function renderInlineToken(token: Token): string {
         case "del":
             return STRIKE(renderInline((token as Tokens.Del).tokens));
         case "codespan":
-            return style.yellow((token as Tokens.Codespan).text);
+            return style.yellow(expandTabs((token as Tokens.Codespan).text));
         case "link": {
             const link = token as Tokens.Link;
+            // 脚注引用（[^1]）：marked 不支持脚注，会当成引用式链接。原样显示文字
+            if (link.raw.startsWith("[^")) return link.raw;
             const label = renderInline(link.tokens);
             const plain = link.tokens.map((t) => ("text" in t ? String(t.text) : "")).join("");
             // 链接文字就是网址本身（自动链接）时不重复显示
@@ -218,8 +227,8 @@ function renderInlineToken(token: Token): string {
         case "br":
             return "\n";
         case "html":
-            return style.dim((token as Tokens.HTML).text);
+            return style.dim(expandTabs((token as Tokens.HTML).text));
         default:
-            return "raw" in token && typeof token.raw === "string" ? token.raw : "";
+            return "raw" in token && typeof token.raw === "string" ? expandTabs(token.raw) : "";
     }
 }

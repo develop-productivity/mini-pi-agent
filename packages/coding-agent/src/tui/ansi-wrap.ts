@@ -80,9 +80,10 @@ function openSequence(state: SgrState): string {
 }
 
 /**
- * 按宽度折行，保留颜色。active 跨段（\n）保持：上一段末尾开着的颜色在下一段开头继续。
+ * 按宽度折行，保留颜色。样式跨段（\n）保持：上一段末尾开着的颜色在下一段开头继续。
+ * mode = "char"：按字符断、保留所有空格（代码块用：在空格处断开会丢掉那个空格，读者看不出原文有空格）。
  */
-export function wrapAnsi(text: string, width: number): string[] {
+export function wrapAnsi(text: string, width: number, mode: "word" | "char" = "word"): string[] {
     const max = Math.max(1, width);
     const out: string[] = [];
     const state: SgrState = {};
@@ -108,6 +109,13 @@ export function wrapAnsi(text: string, width: number): string[] {
                 continue;
             }
             if (lineWidth + token.width > max) {
+                if (mode === "char") {
+                    // 按字符断：这一行到此为止，当前字符（包括空格）放到下一行开头
+                    emit(line);
+                    line = [token];
+                    lineWidth = token.width;
+                    continue;
+                }
                 if (token.text === " ") {
                     // 正好在空格处放不下：断开，空格丢掉
                     emit(line);

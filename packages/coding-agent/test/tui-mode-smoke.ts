@@ -343,6 +343,40 @@ try {
     }
 
     {
+        // 流式：回复分多段到达（代码块的 ``` 被拆开），中途显示"代码还在输出"，最后完整渲染
+        const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+        const chunks = ["Here is **co", "de**:\n\n``", "`ts\nconst a = 1;\n", "const b = 2;\n``", "`\n\nDone."];
+        let release!: () => void;
+        const { session } = await createSession({
+            model: "mock",
+            streamFn: async function* () {
+                yield { type: "start", message: { role: "assistant", content: "" } };
+                for (const [i, delta] of chunks.entries()) {
+                    yield { type: "text_delta", delta };
+                    if (i === 2) await new Promise<void>((resolve) => (release = resolve)); // 停在代码块中间
+                }
+                yield { type: "done", message: { role: "assistant", content: chunks.join("") }, stopReason: "end_turn" };
+            },
+            tools: [echo],
+            sessionPath,
+            cwd: dir,
+        });
+        const vt = new VirtualTerminal(60, 30);
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vt);
+        vt.input("go\r");
+        await waitFor(() => vt.screen().includes("  const a = 1;"), "代码块写到一半", vt);
+        assert.ok(vt.screen().includes("Here is code:") && vt.screen().some((line) => line.startsWith("─ ts ─")));
+        release();
+        await waitFor(() => vt.screen().includes("Done."), "回复写完", vt);
+        assert.ok(vt.screen().includes("  const b = 2;"));
+        assert.ok(!vt.text().includes("```") && !vt.text().includes("**"));
+        await waitFor(() => vt.text().includes("回车发送"), "这一轮结束", vt);
+        vt.input("\x04");
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+
+    {
         // 窄终端：长回复按宽度折行，内容不丢
         const api = createMockApi({ script: [{ text: "abcdefghijklmnopqrstuvwxyz0123456789" }] });
         const sessionPath = join(dir, `s${++sessionCount}.jsonl`);

@@ -116,7 +116,7 @@ export const INCOMPLETE_ESCAPE_AT_END = /\x1b(?:\[[0-?]*[ -/]*|[\]_P^][^\x07\x1b
  *   startColumn：第一行从第几列开始（流式输出时接在已有内容后面，Tab 要按整行的列数对齐）
  * - 其余控制字符去掉
  */
-export function sanitize(text: string, startColumn = 0): string {
+export function sanitize(text: string, startColumn = 0, tabs: "expand" | "keep" = "expand"): string {
     const cleaned = text
         .replace(ANY_ESCAPE, "")
         .replace(/\r\n/g, "\n")
@@ -125,8 +125,14 @@ export function sanitize(text: string, startColumn = 0): string {
         .map((line) => (line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line))
         .join("\n")
         .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-    if (!cleaned.includes("\t")) return cleaned;
-    return cleaned
+    // tabs = "keep"：交给 marked 之前不能展开（CommonMark 按 4 列理解 Tab，展开成 8 个空格会破坏嵌套列表），解析完再展开
+    return tabs === "keep" ? cleaned : expandTabs(cleaned, startColumn);
+}
+
+/** Tab 展开成空格（到下一个 8 列的位置）。startColumn：第一行从第几列开始。 */
+export function expandTabs(text: string, startColumn = 0): string {
+    if (!text.includes("\t")) return text;
+    return text
         .split("\n")
         .map((line, index) => {
             let out = "";

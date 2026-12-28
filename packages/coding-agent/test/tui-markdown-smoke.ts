@@ -8,6 +8,7 @@ import { Transcript } from "../src/tui/components.ts";
 import { highlightCode } from "../src/tui/highlight.ts";
 import { Markdown, renderMarkdown } from "../src/tui/markdown.ts";
 import { style, visibleWidth } from "../src/tui/text.ts";
+import { Renderer } from "../src/tui/renderer.ts";
 
 const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -98,7 +99,14 @@ const sample = [
     assert.ok(text.some((line) => line.startsWith("─ ts ─")), "代码块顶部写语言");
     const codeLines = lines.filter((line) => line.includes("\x1b[35mconst"));
     assert.equal(codeLines.length, 1, "代码高亮");
-    assert.ok(text.some((line) => line.startsWith("  item.price, 0); // sum") || line.includes("// sum")), "长代码行折行");
+    // 长代码行按字符断、保留所有空格：各行去掉前面的两格缩进拼起来，正好是原文
+    const top = text.findIndex((line) => line.startsWith("─ ts ─"));
+    const bottom = text.findIndex((line, i) => i > top && /^─+$/.test(line));
+    assert.equal(
+        text.slice(top + 1, bottom).map((line) => line.slice(2)).join(""),
+        "const total: number = items.reduce((sum, item) => sum + item.price, 0); // sum",
+        "长代码行按字符折行，不丢空格",
+    );
     assert.ok(text.some((line) => line === "name  │ 数量"), "表格表头");
     assert.ok(text.some((line) => line === "apple │    3"), "表格右对齐");
     assert.ok(text.some((line) => line === "line one"), "行尾两个空格是硬换行");
@@ -124,6 +132,13 @@ const sample = [
     assert.equal(renderMarkdown("   \n", 40).length, 0);
     // 外来的控制序列先清理
     assert.deepEqual(renderMarkdown("a\x1b[2Jb", 40).map(plain), ["ab"]);
+    // Tab 缩进的嵌套列表：Tab 留给 marked 解析（它按 4 列理解），解析完再展开
+    assert.deepEqual(renderMarkdown("- a\n\t- b\n\t- c", 40).map(plain), ["• a", "  • b", "  • c"]);
+    // 代码里的 Tab 展开、按字符断：缩进不丢
+    assert.deepEqual(renderMarkdown("```go\n\tif x {\n```", 40).map(plain).slice(1, 2), ["          if x {"]);
+    // 引用式链接的定义不再单独显示；脚注（marked 不支持）原样显示文字
+    assert.deepEqual(renderMarkdown("[a][r]\n\n[r]: http://x", 40).map(plain), ["a (http://x)"]);
+    assert.deepEqual(renderMarkdown("x[^1]\n\n[^1]: note", 40).map(plain), ["x[^1]", "", "[^1]: note"]);
 }
 
 {
@@ -143,6 +158,15 @@ const sample = [
     reply.append("# Answer\n\nuse `x`");
     transcript.append("→ tool\n");
     assert.deepEqual(transcript.render(20).map(plain), ["> question", "Answer", "══════", "", "use x", "→ tool"]);
+}
+
+{
+    // 渲染器截断过宽的行时补颜色重置：宽度为 1 时全角字符放不下，截断不能漏色
+    const vtLines: string[] = [];
+    const terminal = { columns: 1, rows: 5, write: (data: string) => vtLines.push(data), start: () => {}, stop: () => {} };
+    const renderer = new Renderer(terminal, { render: () => [style.cyan("中文")] });
+    renderer.render();
+    assert.equal(stylesOpenAfter(vtLines.join("")), "", "截断后颜色已关闭");
 }
 
 console.log("tui markdown smoke ok");
