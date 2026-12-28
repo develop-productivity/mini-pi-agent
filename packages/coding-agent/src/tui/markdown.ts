@@ -168,8 +168,14 @@ function isUnclosedFence(token: Tokens.Code): boolean {
 function highlightStreaming(text: string, lang: string): string {
     if (!lang) return text;
     if (text.length <= STREAMING_HIGHLIGHT_LIMIT) return highlightCode(text, lang, { cache: false });
-    const cut = text.lastIndexOf("\n", STREAMING_HIGHLIGHT_LIMIT);
-    if (cut <= 0) return text;
+    let cut = text.lastIndexOf("\n", STREAMING_HIGHLIGHT_LIMIT);
+    if (cut <= 0) {
+        // 前 8KB 里没有换行（一行很长的压缩 JSON 等）：直接在 8KB 处切，不让整块颜色消失。
+        // 切点不能落在代理对中间（emoji 等），否则会拆出半个字符
+        cut = STREAMING_HIGHLIGHT_LIMIT;
+        const code = text.charCodeAt(cut - 1);
+        if (code >= 0xd800 && code <= 0xdbff) cut--;
+    }
     return highlightCode(text.slice(0, cut), lang) + text.slice(cut);
 }
 

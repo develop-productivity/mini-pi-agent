@@ -192,6 +192,12 @@ const sample = [
     const longLines = new Markdown(`\`\`\`ts\n${big}`).render(200).filter((line) => line.startsWith("  "));
     assert.ok(longLines[0]!.includes("\x1b[35mconst"), "开头照常上色");
     assert.ok(!longLines.at(-1)!.includes("\x1b[35m"), "超过 8KB 的部分先不上色");
+    // 一行超过 8KB、中间没有换行：在 8KB 处硬切，开头仍有颜色
+    const oneLine = `const data = [${Array.from({ length: 2000 }, (_, i) => i).join(", ")}];`;
+    assert.ok(oneLine.length > 8192);
+    const oneLineRendered = new Markdown(`\`\`\`ts\n${oneLine}`).render(200).filter((line) => line.startsWith("  "));
+    assert.ok(oneLineRendered[0]!.includes("\x1b[35mconst"), "单行很长的流式代码块开头照常上色");
+    oneLineRendered.forEach((line) => assert.equal(stylesOpenAfter(line), "", "切点处颜色已关闭"));
     assert.ok(new Markdown("```ts\nconst a = 1;").render(80).some((line) => line.includes("\x1b[35mconst")), "短的流式代码块照常上色");
     // 围栏判断：四个反引号开头的代码块，三个反引号不算结束
     const body = (lines: string[]) => lines.filter((line) => line.startsWith("  ")); // 代码内容（上下分隔线是灰色的，本身带颜色码）

@@ -377,6 +377,24 @@ try {
     }
 
     {
+        // 回复以没闭合的代码块结束（模型忘了写结束的 ```）：回复结束后那块代码照常上色
+        const vtColors = new VirtualTerminal(60, 20);
+        const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
+        const api = createMockApi({ script: [{ text: "Code:\n\n```\ndef f(x):\n    return x" }] });
+        const { session } = await createSession({ model: "mock", streamFn: (request) => api.stream(request), tools: [echo], sessionPath, cwd: dir });
+        const done = runTuiMode(session, { cwd: dir, api: { provider: "mock" }, model: "mock", sessionPath }, vtColors);
+        vtColors.input("go\r");
+        await waitFor(() => vtColors.text().includes("回车发送") && vtColors.text().includes("return x"), "回复结束", vtColors);
+        await tick(100);
+        // 假终端只记文字；看最后写出的内容里 "def" 前面有没有颜色码
+        const written = vtColors.writes.join("");
+        assert.match(written, /\x1b\[[0-9;]*m\s*def\b|\x1b\[[0-9;]*mdef\b/, "没闭合的代码块在回复结束后上色");
+        vtColors.input("\x04");
+        await within(done, 2000, "退出");
+        await session.dispose();
+    }
+
+    {
         // 窄终端：长回复按宽度折行，内容不丢
         const api = createMockApi({ script: [{ text: "abcdefghijklmnopqrstuvwxyz0123456789" }] });
         const sessionPath = join(dir, `s${++sessionCount}.jsonl`);
