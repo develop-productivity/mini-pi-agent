@@ -18,3 +18,4 @@
 | 12-20 | [extension 工具和 question 工具](2026-12-20-question-tool.md) | 已实现 |
 | 12-27 | [TUI 宿主（差分渲染）](2026-12-27-tui-host.md) | 已实现 |
 | 12-27 | [TUI 的 Markdown 渲染和代码高亮](2026-12-27-tui-markdown.md) | 已实现 |
+| 01-02 | [统一插件入口（ExtensionAPI）](2027-01-02-extension-api.md) | 用户已确认，实现中 |
